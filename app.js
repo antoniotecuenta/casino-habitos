@@ -598,6 +598,7 @@ function renderRuleta() {
         <span class="n">${c[k]}</span></button>`).join('')}
     </div>
     <div class="level">${[1, 2, 3].map(n => `<div class="${level >= n ? 'on' : ''}">Tier ${n}</div>`).join('')}</div>
+    ${S.inventory.length || S.jars.some(j => j.clips.length) ? '<button class="linkbtn" data-act="fix-clips">¿Te equivocaste? Quitar clips</button>' : ''}
     <div class="wheel-wrap"><div class="pointer"></div><canvas id="mainCanvas"></canvas><div class="hub">GIRAR</div></div>
     <div class="legend">${Object.keys(SEG).map(k => `<span><i style="background:${SEG[k].fill}"></i>${SEG[k].label} ${S.wheel[k]}</span>`).join('')}</div>
     <button class="btn gold" id="spinBtn" style="width:100%" data-act="spin" ${level ? '' : 'disabled'}>
@@ -793,6 +794,22 @@ function openModal(html, locked) {
   $('#modal').classList.remove('hidden');
   $('#modal').dataset.locked = locked ? '1' : '';
 }
+// Corregir clips ingresados por error
+function fixClipsHTML() {
+  const c = invCounts();
+  const inv = [...STD, 'GOLD'].filter(k => c[k] > 0);
+  const jars = S.jars.filter(j => j.clips.length);
+  return `<h2 style="font-size:22px">Quitar clips</h2>
+    <p class="sub">Cada toque quita un clip.</p>
+    <h3 style="margin-top:6px">En tu inventario</h3>
+    ${inv.length ? inv.map(k => `<div class="ms"><span class="row" style="gap:8px"><i class="dot ${k === 'GOLD' ? 'gold' : ''}" style="width:18px;height:18px;${k === 'GOLD' ? '' : `background:${COLORS[k].hex}`}"></i>${COLORS[k].name} · ${c[k]}</span>
+      <button class="btn small danger" data-act="fix-inv" data-color="${k}">Quitar 1</button></div>`).join('') : '<p class="note">No tienes clips sin apostar.</p>'}
+    <h3>En los frascos</h3>
+    ${jars.length ? jars.map(j => `<div class="ms"><span>${esc(j.name || 'Frasco sin nombre')} · ${j.clips.length}</span>
+      <button class="btn small danger" data-act="fix-jar" data-id="${j.id}">Quitar el último</button></div>`).join('') : '<p class="note">Tus frascos están vacíos.</p>'}
+    <div class="btns"><button class="btn gold" data-act="close">Listo</button></div>`;
+}
+
 // Confirmación propia (window.confirm no aparece dentro de la APK)
 let pendingConfirm = null;
 function askConfirm(text, okLabel, fn) {
@@ -839,6 +856,17 @@ document.addEventListener('click', e => {
       break;
     }
     case 'chip': toggleChip(b.dataset.color); break;
+    case 'fix-clips': openModal(fixClipsHTML()); break;
+    case 'fix-inv': {
+      let idx = -1; for (let i = S.inventory.length - 1; i >= 0; i--) if (S.inventory[i].color === b.dataset.color) { idx = i; break; }
+      if (idx >= 0) { S.inventory.splice(idx, 1); stake = { color: null, n: 0 }; save(); renderInventory(); renderRuleta(); $('#modalCard').innerHTML = fixClipsHTML(); }
+      break;
+    }
+    case 'fix-jar': {
+      const j = jarById(id);
+      if (j && j.clips.length) { j.clips.pop(); j.seen = Math.min(j.seen || 0, j.clips.length); save(); renderFrascos(); renderRuleta(); $('#modalCard').innerHTML = fixClipsHTML(); }
+      break;
+    }
     case 'spin': spinMain(); break;
     case 'open-bonus': openBonus(); break;
     case 'spin-bonus': spinBonus(); break;
