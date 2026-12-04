@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Casino de Hábitos</title>
+<meta name="theme-color" content="#0b1f17">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700;900&family=DM+Sans:wght@400;500;700&family=DM+Mono:wght@500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">Casino <span>de</span> Hábitos</div>
+  <div id="inventoryStrip" class="inv-strip" aria-label="Inventario de clips"></div>
+</header>
+
+<div id="banners"></div>
+
+<main>
+  <section id="tab-habitos" class="tab active"></section>
+  <section id="tab-ruleta" class="tab"></section>
+  <section id="tab-frascos" class="tab"></section>
+  <section id="tab-ajustes" class="tab"></section>
+</main>
+
+<nav class="tabbar">
+  <button data-tab="habitos" class="active"><span class="ico">✎</span>Hábitos</button>
+  <button data-tab="ruleta"><span class="ico">◎</span>Ruleta</button>
+  <button data-tab="frascos"><span class="ico">⚱</span>Frascos</button>
+  <button data-tab="ajustes"><span class="ico">⚙</span>Ajustes</button>
+</nav>
+
+<div id="modal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-card" id="modalCard"></div>
+</div>
+<div id="toast" class="toast hidden"></div>
+
+<script src="app.js"></script>
+</body>
+</html>

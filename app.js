@@ -1,0 +1,787 @@
+/* Casino de Hábitos — app web sin servidor. Los datos viven en el navegador (localStorage). */
+'use strict';
+
+// ---------- Constantes ----------
+const COLORS = {
+  RED:    { name: 'Rojo',     hex: '#e04545' },
+  BLUE:   { name: 'Azul',     hex: '#3d7be0' },
+  GREEN:  { name: 'Verde',    hex: '#2fb062' },
+  YELLOW: { name: 'Amarillo', hex: '#f0cf3a' },
+  PURPLE: { name: 'Morado',   hex: '#9457da' },
+  ORANGE: { name: 'Naranja',  hex: '#f0842f' },
+  GOLD:   { name: 'Dorado',   hex: '#f2c230' },
+};
+const STD = ['RED', 'BLUE', 'GREEN', 'YELLOW', 'PURPLE', 'ORANGE'];
+
+const SEG = {
+  T1:      { label: 'Tier 1',  fill: '#1b1b20', text: '#d8d8de' },
+  T2:      { label: 'Tier 2',  fill: '#6a1d2a', text: '#ffe1e6' },
+  T3:      { label: 'Tier 3',  fill: '#0f5a42', text: '#d9fbe9' },
+  BONUS:   { label: 'Bonus',   fill: '#f4efe4', text: '#1a1a1a' },
+  JACKPOT: { label: 'JACKPOT', fill: '#f2c230', text: '#241800' },
+};
+const TIER_NUM = { T1: 1, T2: 2, T3: 3 };
+
+const BONUS_SEGS = [
+  { key: '25',     label: '25%',    fill: '#f0c22e', text: '#241800' },
+  { key: '50',     label: '50%',    fill: '#d9333f', text: '#fff' },
+  { key: '75',     label: '75%',    fill: '#3d6fe0', text: '#fff' },
+  { key: 'EXTRA',  label: 'Extra',  fill: '#c22a36', text: '#fff' },
+  { key: 'GRATIS', label: 'Gratis', fill: '#2a9a4a', text: '#fff' },
+];
+
+const DISCOUNT_MINUTES = 10;
+const STORE_KEY = 'casino-habitos-v1';
+
+const uid = () => Math.random().toString(36).slice(2, 10);
+
+function defaultState() {
+  const jars = [
+    { id: uid(), name: 'Escritura' },
+    { id: uid(), name: 'Trabajo' },
+    { id: uid(), name: 'Ejercicio' },
+    { id: uid(), name: 'Hogar' },
+  ].map(j => ({
+    ...j, clips: [], seen: 0,
+    milestones: [
+      { name: 'Mini',     target: 25,  prize: 'Define tu premio', redeemed: false },
+      { name: 'Mid',      target: 60,  prize: 'Define tu premio', redeemed: false },
+      { name: 'Moonshot', target: 120, prize: 'Define tu premio', redeemed: false },
+    ],
+  }));
+  return {
+    habits: [
+      { id: uid(), name: 'Escribir', unit: 'palabras', perClip: 125, jarId: jars[0].id, progress: 0 },
+      { id: uid(), name: 'Burpees',  unit: 'burpees',  perClip: 15,  jarId: jars[2].id, progress: 0 },
+    ],
+    jars,
+    inventory: [],
+    prizes: {
+      T1: { text: '3 minutos de redes', minutes: 3 },
+      T2: { text: '8 minutos de redes', minutes: 8 },
+      T3: { text: '15 minutos de redes', minutes: 15 },
+      J1: { text: 'Jackpot nivel 1: 10 minutos de juego', minutes: 10 },
+      J2: { text: 'Jackpot nivel 2: 20 minutos de juego', minutes: 20 },
+      J3: { text: 'Jackpot nivel 3: 30 minutos de lo que quieras', minutes: 30 },
+    },
+    // Proporciones tomadas de la ruleta "Hábitos" de wheelofnames (50 casillas)
+    wheel: { T1: 16, T2: 14, T3: 11, BONUS: 8, JACKPOT: 1 },
+    goldPct: 2,
+    discount: null,        // { pct, expiresAt }
+    prizeTimer: null,      // { label, endsAt }
+    lastJarId: jars[0].id,
+    history: [],
+    rot: 0,
+  };
+}
+
+// ---------- Estado ----------
+let S;
+try {
+  S = JSON.parse(localStorage.getItem(STORE_KEY)) || defaultState();
+} catch (e) { S = defaultState(); }
+function save() {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch (e) { /* sin almacenamiento */ }
+}
+
+const $ = (sel, el = document) => el.querySelector(sel);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const jarById = id => S.jars.find(j => j.id === id) || S.jars[0];
+
+// ---------- Sonido y vibración ----------
+let actx;
+function audio() {
+  if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return null; } }
+  if (actx.state === 'suspended') actx.resume();
+  return actx;
+}
+function tick(freq = 1400, dur = 0.025, vol = 0.12) {
+  const a = audio(); if (!a) return;
+  const o = a.createOscillator(), g = a.createGain();
+  o.type = 'square'; o.frequency.value = freq;
+  g.gain.setValueAtTime(vol, a.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.0001, a.currentTime + dur);
+  o.connect(g).connect(a.destination); o.start(); o.stop(a.currentTime + dur);
+}
+function fanfare(big) {
+  const notes = big ? [523, 659, 784, 1047, 1319] : [523, 659, 784];
+  notes.forEach((f, i) => setTimeout(() => tick(f, 0.18, 0.1), i * 110));
+  vibrate(big ? [60, 40, 60, 40, 200] : [40, 30, 80]);
+}
+function vibrate(p) { try { navigator.vibrate && navigator.vibrate(p); } catch (e) {} }
+
+// ---------- Clips ----------
+function drawClipColor() {
+  if (Math.random() * 100 < S.goldPct) return 'GOLD';
+  return STD[Math.floor(Math.random() * STD.length)];
+}
+function clipSVG(color, cls = '') {
+  const c = COLORS[color].hex;
+  return `<svg class="${cls}" viewBox="0 0 24 56" aria-label="Clip ${COLORS[color].name}">
+    <path d="M9 17 V41 a3.5 3.5 0 0 0 7 0 V11 a5.5 5.5 0 0 0 -11 0 V45 a7.5 7.5 0 0 0 15 0 V19"
+      fill="none" stroke="${c}" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
+function invCounts() {
+  const c = {}; [...STD, 'GOLD'].forEach(k => c[k] = 0);
+  S.inventory.forEach(x => c[x.color]++);
+  return c;
+}
+
+// ---------- Descuento ----------
+function activeDiscount() {
+  if (S.discount && S.discount.expiresAt > Date.now()) return S.discount;
+  return null;
+}
+function threshold(h) {
+  const d = activeDiscount();
+  return d ? Math.max(1, Math.ceil(h.perClip * (1 - d.pct / 100))) : h.perClip;
+}
+
+// ---------- Registrar hábito ----------
+function logHabit(habitId, amount) {
+  const h = S.habits.find(x => x.id === habitId);
+  if (!h || !(amount > 0)) return;
+  h.progress += amount;
+  const earned = [];
+  let usedDiscount = false;
+  while (h.progress >= threshold(h)) {
+    h.progress -= threshold(h);
+    if (activeDiscount()) { S.discount = null; usedDiscount = true; }
+    const color = drawClipColor();
+    S.inventory.push({ id: uid(), color, jarId: h.jarId });
+    earned.push(color);
+  }
+  S.lastJarId = h.jarId;
+  save(); renderAll();
+  if (earned.length) showClips(earned, usedDiscount);
+  else toast(`+${amount} ${h.unit}. Te faltan ${threshold(h) - h.progress} para el siguiente clip.`);
+}
+
+function showClips(colors, usedDiscount) {
+  const gold = colors.includes('GOLD');
+  fanfare(gold);
+  const names = colors.map(c => COLORS[c].name).join(', ');
+  openModal(`
+    <h2>${colors.length > 1 ? `¡${colors.length} clips!` : '¡Sacaste un clip!'}</h2>
+    ${usedDiscount ? '<p class="locked" style="color:var(--gold)">Lo lograste dentro del tiempo del descuento.</p>' : ''}
+    <div class="clip-reveal">${colors.map((c, i) => clipSVG(c, c === 'GOLD' ? 'shine' : '').replace('<svg', `<svg style="animation-delay:${i * 0.15}s"`)).join('')}</div>
+    <div class="big" style="font-size:24px">${esc(names)}</div>
+    ${gold ? '<p>El dorado desbloquea el Tier 3 por sí solo.</p>' : ''}
+    <div class="btns">
+      <button class="btn gold" data-act="goto-ruleta">Ir a la ruleta</button>
+      <button class="btn ghost" data-act="close">Seguir con el hábito</button>
+    </div>`);
+}
+
+// ---------- Ruleta (canvas genérico) ----------
+class Wheel {
+  constructor(canvas, segs, opts = {}) {
+    this.c = canvas; this.segs = segs; this.rot = opts.rot || 0;
+    this.font = opts.font || 0.034; this.spinning = false;
+    this.resize();
+  }
+  resize() {
+    const dpr = window.devicePixelRatio || 1;
+    const size = this.c.getBoundingClientRect().width || 340;
+    this.c.width = this.c.height = Math.round(size * dpr);
+    this.draw();
+  }
+  get s() { return (Math.PI * 2) / this.segs.length; }
+  draw() {
+    const ctx = this.c.getContext('2d'), W = this.c.width, R = W / 2, s = this.s;
+    ctx.clearRect(0, 0, W, W);
+    ctx.save(); ctx.translate(R, R);
+    // aro
+    ctx.beginPath(); ctx.arc(0, 0, R - 1, 0, Math.PI * 2); ctx.fillStyle = '#7a5a0c'; ctx.fill();
+    const r = R * 0.94;
+    this.segs.forEach((seg, i) => {
+      const a0 = -Math.PI / 2 + this.rot + i * s;
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.arc(0, 0, r, a0, a0 + s); ctx.closePath();
+      ctx.fillStyle = seg.fill; ctx.fill();
+      ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.lineWidth = Math.max(1, W / 500); ctx.stroke();
+      ctx.save(); ctx.rotate(a0 + s / 2);
+      ctx.fillStyle = seg.text; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+      const fs = Math.min(W * this.font, r * s * 0.75);
+      ctx.font = `700 ${fs}px "DM Sans", sans-serif`;
+      ctx.fillText(seg.label, r - W * 0.025, 0);
+      ctx.restore();
+    });
+    // pernos del aro
+    const n = Math.min(this.segs.length, 24);
+    for (let i = 0; i < n; i++) {
+      const a = this.rot + (i / n) * Math.PI * 2;
+      ctx.beginPath(); ctx.arc(Math.cos(a) * (R * 0.97), Math.sin(a) * (R * 0.97), W * 0.008, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffe9a0'; ctx.fill();
+    }
+    ctx.restore();
+  }
+  indexAt(rot) {
+    const s = this.s, x = ((-rot) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+    return Math.floor(x / s) % this.segs.length;
+  }
+  // Gira hasta caer en `index`. `frac` = posición dentro de la casilla (0..1).
+  spin(index, frac, { turns = 6, duration = 6500, tail = 5 } = {}) {
+    return new Promise(res => {
+      this.spinning = true;
+      const s = this.s, TAU = Math.PI * 2;
+      const targetMod = ((-(index + frac) * s) % TAU + TAU) % TAU;
+      const curMod = ((this.rot % TAU) + TAU) % TAU;
+      const start = this.rot;
+      const end = start + turns * TAU + (((targetMod - curMod) % TAU) + TAU) % TAU;
+      const t0 = performance.now();
+      let last = this.indexAt(start);
+      const ease = t => 1 - Math.pow(1 - t, tail);
+      const step = now => {
+        const t = Math.min(1, (now - t0) / duration);
+        this.rot = start + (end - start) * ease(t);
+        this.draw();
+        const idx = this.indexAt(this.rot);
+        if (idx !== last) { last = idx; tick(); vibrate(4); }
+        if (t < 1) requestAnimationFrame(step);
+        else { this.spinning = false; res(); }
+      };
+      requestAnimationFrame(step);
+    });
+  }
+}
+
+// Reparte las casillas de forma uniforme (round-robin ponderado)
+function buildSequence(counts) {
+  const keys = Object.keys(counts).filter(k => counts[k] > 0);
+  const total = keys.reduce((a, k) => a + counts[k], 0);
+  const cur = Object.fromEntries(keys.map(k => [k, 0]));
+  const seq = [];
+  for (let i = 0; i < total; i++) {
+    keys.forEach(k => cur[k] += counts[k]);
+    let best = keys[0];
+    keys.forEach(k => { if (cur[k] > cur[best]) best = k; });
+    cur[best] -= total; seq.push(best);
+  }
+  return seq;
+}
+
+// "Casi acierto": si al lado hay una casilla mejor, el frenado queda pegado a esa frontera.
+const RANK = { T1: 1, T2: 2, T3: 3, BONUS: 3.5, JACKPOT: 5 };
+function landingFrac(seq, i) {
+  const n = seq.length, here = RANK[seq[i]];
+  const passed = seq[(i + 1) % n];   // casilla que la aguja acaba de dejar atrás
+  const next = seq[(i - 1 + n) % n]; // casilla a la que casi llega
+  if (RANK[passed] > here && (passed === 'JACKPOT' || passed === 'T3' || RANK[passed] >= 3)) return { frac: 0.93 + Math.random() * 0.05, near: true };
+  if (RANK[next] > here && (next === 'JACKPOT' || RANK[next] >= 3)) return { frac: 0.02 + Math.random() * 0.05, near: true };
+  return { frac: 0.2 + Math.random() * 0.6, near: false };
+}
+
+// ---------- Selección de apuesta ----------
+let stake = { color: null, n: 0 }; // n = clips seleccionados del mismo color
+function stakeLevel() {
+  if (stake.color === 'GOLD' && stake.n >= 1) return 3;
+  return Math.min(stake.n, 3);
+}
+function toggleChip(color) {
+  const counts = invCounts();
+  if (color === 'GOLD') {
+    stake = stake.color === 'GOLD' ? { color: null, n: 0 } : { color: 'GOLD', n: 1 };
+  } else if (stake.color !== color) {
+    stake = { color, n: 1 };
+  } else {
+    const next = stake.n + 1;
+    stake.n = next > Math.min(3, counts[color]) ? 0 : next;
+    if (stake.n === 0) stake.color = null;
+  }
+  renderRuleta();
+}
+
+let mainWheel, bonusWheel;
+
+async function spinMain() {
+  if (!mainWheel || mainWheel.spinning) return;
+  const level = stakeLevel();
+  if (!level) return;
+  audio();
+  // Gastar los clips: pasan al frasco de donde salieron
+  const spent = [];
+  for (let k = 0; k < stake.n; k++) {
+    const idx = S.inventory.findIndex(x => x.color === stake.color);
+    if (idx < 0) break;
+    const clip = S.inventory.splice(idx, 1)[0];
+    jarById(clip.jarId).clips.push(clip.color);
+    spent.push(clip);
+  }
+  const usedColor = stake.color;
+  stake = { color: null, n: 0 };
+  save(); renderInventory();
+  $('#spinBtn').disabled = true;
+  document.querySelectorAll('.chip').forEach(c => c.disabled = true);
+
+  const seq = buildSequence(S.wheel);
+  const i = Math.floor(Math.random() * seq.length); // cada casilla tiene la misma probabilidad
+  const { frac, near } = landingFrac(seq, i);
+  await mainWheel.spin(i, frac, near ? { duration: 8200, tail: 6, turns: 6 } : { duration: 6500, tail: 4.5 });
+  S.rot = mainWheel.rot % (Math.PI * 2);
+  resolveMain(seq[i], level, usedColor, spent.length);
+}
+
+function resolveMain(landed, level, color, nClips) {
+  let tierKey, title, lockedMsg = '', bonus = false, big = false;
+  if (landed === 'JACKPOT') {
+    tierKey = 'J' + level; title = `¡JACKPOT nivel ${level}!`; big = true;
+  } else if (landed === 'BONUS') {
+    tierKey = 'T' + level; title = '¡BONUS!'; bonus = true;
+  } else {
+    const t = TIER_NUM[landed];
+    const paid = Math.min(t, level);
+    tierKey = 'T' + paid; title = `Ganas Tier ${paid}`;
+    if (t > level) lockedMsg = `🔒 Cayó en Tier ${t}, pero giraste con nivel ${level}. Cobras Tier ${paid}.`;
+    big = paid === 3;
+  }
+  const prize = S.prizes[tierKey];
+  S.history.unshift({ at: Date.now(), landed, level, paid: tierKey });
+  S.history = S.history.slice(0, 30);
+  save();
+  fanfare(big || bonus);
+  openModal(`
+    <p class="sub" style="margin:0">La ruleta cayó en <b>${esc(SEG[landed].label)}</b></p>
+    <div class="big">${esc(title)}</div>
+    ${lockedMsg ? `<p class="locked">${lockedMsg}</p>` : ''}
+    <div class="prize-text">${esc(prize.text)}</div>
+    ${bonus ? '<p>Cobras el premio máximo de tu nivel y abres la ruleta bonus.</p>' : ''}
+    <div class="btns">
+      ${prize.minutes > 0 ? `<button class="btn ${bonus ? '' : 'gold'}" data-act="start-prize" data-key="${tierKey}">Empezar mis ${prize.minutes} min</button>` : ''}
+      ${bonus ? '<button class="btn gold" data-act="open-bonus">Girar ruleta bonus</button>' : '<button class="btn ghost" data-act="close">Cerrar</button>'}
+    </div>`);
+  renderRuleta();
+}
+
+// ---------- Ruleta bonus ----------
+function openBonus() {
+  openModal(`
+    <h2>Ruleta Bonus</h2>
+    <p class="sub">25%, 50% o 75%: tu próximo clip cuesta menos durante ${DISCOUNT_MINUTES} minutos. Gratis: un clip sin esfuerzo. Extra: giras otra vez.</p>
+    <div class="wheel-wrap" style="width:min(78vw,320px)"><div class="pointer"></div><canvas id="bonusCanvas"></canvas><div class="hub">BONUS</div></div>
+    <div class="btns"><button class="btn gold" id="bonusSpin" data-act="spin-bonus">Girar</button></div>
+    <div id="bonusResult"></div>`, true);
+  bonusWheel = new Wheel($('#bonusCanvas'), BONUS_SEGS, { font: 0.07 });
+}
+
+async function spinBonus() {
+  if (!bonusWheel || bonusWheel.spinning) return;
+  const btn = $('#bonusSpin'); btn.disabled = true;
+  const i = Math.floor(Math.random() * BONUS_SEGS.length);
+  await bonusWheel.spin(i, 0.2 + Math.random() * 0.6, { duration: 4500, turns: 5 });
+  const seg = BONUS_SEGS[i];
+  const out = $('#bonusResult');
+  if (seg.key === 'EXTRA') {
+    fanfare(false);
+    out.innerHTML = '<div class="big">¡Extra!</div><p>Vuelve a girar.</p>';
+    btn.disabled = false; btn.textContent = 'Girar otra vez';
+    return;
+  }
+  if (seg.key === 'GRATIS') {
+    const color = drawClipColor();
+    S.inventory.push({ id: uid(), color, jarId: S.lastJarId || S.jars[0].id });
+    save(); renderAll(); fanfare(color === 'GOLD');
+    out.innerHTML = `<div class="big">¡Clip gratis!</div>
+      <div class="clip-reveal">${clipSVG(color, color === 'GOLD' ? 'shine' : '')}</div>
+      <p>${COLORS[color].name}</p>
+      <div class="btns"><button class="btn gold" data-act="goto-ruleta">Ir a la ruleta</button></div>`;
+    btn.remove();
+    return;
+  }
+  const pct = Number(seg.key);
+  S.discount = { pct, expiresAt: Date.now() + DISCOUNT_MINUTES * 60000 };
+  save(); renderAll(); fanfare(true);
+  out.innerHTML = `<div class="big">−${pct}%</div>
+    <p>Tu próximo clip cuesta ${pct}% menos. Tienes <b>${DISCOUNT_MINUTES} minutos</b>. ¡Corre!</p>
+    <div class="btns"><button class="btn gold" data-act="goto-habitos">Hacer el hábito ya</button></div>`;
+  btn.remove();
+  notifyLater();
+}
+
+function notifyLater() {
+  try {
+    if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
+  } catch (e) {}
+}
+function notify(text) {
+  try { if ('Notification' in window && Notification.permission === 'granted') new Notification('Casino de Hábitos', { body: text, icon: 'icon.svg' }); } catch (e) {}
+}
+
+// ---------- Render ----------
+function renderInventory() {
+  const c = invCounts();
+  const items = [...STD, 'GOLD'].filter(k => c[k] > 0);
+  $('#inventoryStrip').innerHTML = items.length
+    ? items.map(k => `<span class="inv-pill"><i class="dot ${k === 'GOLD' ? 'gold' : ''}" style="background:${k === 'GOLD' ? '' : COLORS[k].hex}"></i>${c[k]}</span>`).join('')
+    : '<span class="inv-pill" style="color:var(--muted)">sin clips</span>';
+}
+
+const fmt = ms => { const t = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
+
+function renderBanners() {
+  let html = '';
+  const d = activeDiscount();
+  if (d) html += `<div class="banner disc"><span>−${d.pct}% en tu próximo clip</span><span class="t">${fmt(d.expiresAt - Date.now())}</span></div>`;
+  if (S.prizeTimer && S.prizeTimer.endsAt > Date.now())
+    html += `<div class="banner prize"><span>${esc(S.prizeTimer.label)}</span><span class="row"><span class="t">${fmt(S.prizeTimer.endsAt - Date.now())}</span><button class="btn small ghost" style="color:#fff;border-color:#fff6" data-act="stop-prize">Parar</button></span></div>`;
+  $('#banners').innerHTML = html;
+}
+
+function renderHabitos() {
+  const d = activeDiscount();
+  const el = $('#tab-habitos');
+  el.innerHTML = `
+    <h2>Hábitos</h2>
+    <p class="sub">Cada vez que llegas al mínimo, sacas un clip al azar de la bolsa.</p>
+    ${S.habits.length ? S.habits.map(h => {
+      const th = threshold(h), pct = Math.min(100, (h.progress / th) * 100);
+      return `<div class="card">
+        <div class="row"><div class="grow"><div class="habit-name">${esc(h.name)}${d ? `<span class="disc-tag">−${d.pct}%</span>` : ''}</div>
+        <div class="habit-meta">${th} ${esc(h.unit)} = 1 clip · frasco ${esc(jarById(h.jarId).name)}</div></div></div>
+        <div class="bar"><i style="width:${pct}%"></i></div>
+        <div class="habit-meta">${h.progress} / ${th} ${esc(h.unit)}</div>
+        <div class="row" style="margin-top:10px">
+          <input class="input grow" type="number" inputmode="numeric" min="1" placeholder="Cantidad (${esc(h.unit)})" id="amt-${h.id}">
+          <button class="btn" data-act="log" data-id="${h.id}">Sumar</button>
+        </div>
+        <button class="btn gold" style="width:100%;margin-top:8px" data-act="complete" data-id="${h.id}">Completé ${th - h.progress} ${esc(h.unit)} → sacar clip</button>
+      </div>`;
+    }).join('') : '<div class="empty">Todavía no tienes hábitos. Créalos en Ajustes.</div>'}`;
+}
+
+function renderRuleta() {
+  const el = $('#tab-ruleta');
+  const c = invCounts(), level = stakeLevel();
+  const seq = buildSequence(S.wheel);
+  const keep = mainWheel && mainWheel.spinning;
+  if (keep) return;
+  el.innerHTML = `
+    <h2>Ruleta</h2>
+    <p class="sub">Elige con qué clips giras. 1 clip = Tier 1 · 2 del mismo color = Tier 2 · 3 del mismo color o 1 dorado = Tier 3.</p>
+    <div class="colors">
+      ${[...STD, 'GOLD'].map(k => `<button class="chip ${stake.color === k ? 'sel' : ''}" data-act="chip" data-color="${k}" ${c[k] ? '' : 'disabled'}>
+        ${stake.color === k ? `<span class="badge">×${stake.n}</span>` : ''}
+        <i class="dot ${k === 'GOLD' ? 'gold' : ''}" style="width:20px;height:20px;${k === 'GOLD' ? '' : `background:${COLORS[k].hex}`}"></i>
+        <span class="n">${c[k]}</span></button>`).join('')}
+    </div>
+    <div class="level">${[1, 2, 3].map(n => `<div class="${level >= n ? 'on' : ''}">Tier ${n}</div>`).join('')}</div>
+    <div class="wheel-wrap"><div class="pointer"></div><canvas id="mainCanvas"></canvas><div class="hub">GIRAR</div></div>
+    <div class="legend">${Object.keys(SEG).map(k => `<span><i style="background:${SEG[k].fill}"></i>${SEG[k].label} ${S.wheel[k]}</span>`).join('')}</div>
+    <button class="btn gold" id="spinBtn" style="width:100%" data-act="spin" ${level ? '' : 'disabled'}>
+      ${level ? `Girar con nivel ${level}` : (S.inventory.length ? 'Toca un color para apostar' : 'Necesitas clips: haz un hábito')}</button>
+    <h3>Últimos giros</h3>
+    <div class="hist">${S.history.length ? S.history.slice(0, 8).map(h => `<div>${new Date(h.at).toLocaleString('es-EC', { dateStyle: 'short', timeStyle: 'short' })} · nivel ${h.level} · cayó ${esc(SEG[h.landed].label)} → ${esc(S.prizes[h.paid]?.text || h.paid)}</div>`).join('') : '<div>Aún no has girado.</div>'}</div>`;
+  mainWheel = new Wheel($('#mainCanvas'), seq.map(k => SEG[k]), { rot: S.rot || 0, font: 0.03 });
+}
+
+// Clips dibujados dentro del frasco
+function seeded(i, k) { const x = Math.sin(i * 12.9898 + k * 78.233) * 43758.5453; return x - Math.floor(x); }
+function drawJar(canvas, jar, animateFrom) {
+  const dpr = window.devicePixelRatio || 1;
+  const W = canvas.getBoundingClientRect().width || 300, H = W * 0.95;
+  canvas.style.height = H + 'px';
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  const ctx = canvas.getContext('2d'); ctx.scale(dpr, dpr);
+  const cap = Math.max(...jar.milestones.map(m => m.target), 1);
+  const n = jar.clips.length;
+  const left = W * 0.2, right = W * 0.8, top = H * 0.16, bottom = H * 0.94;
+  const cols = 8, rows = Math.ceil(Math.max(cap, n) / cols);
+  const colW = (right - left) / cols, rowH = (bottom - top) / rows;
+  const clipLen = Math.min(colW * 1.25, rowH * 2.2, 26);
+
+  const t0 = performance.now();
+  const frame = now => {
+    ctx.clearRect(0, 0, W, H);
+    // vidrio
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(left + W * 0.08, H * 0.04); ctx.lineTo(right - W * 0.08, H * 0.04);
+    ctx.lineTo(right - W * 0.08, top - 6); ctx.quadraticCurveTo(right, top - 4, right, top + 14);
+    ctx.lineTo(right, bottom - 10); ctx.quadraticCurveTo(right, bottom, right - 10, bottom);
+    ctx.lineTo(left + 10, bottom); ctx.quadraticCurveTo(left, bottom, left, bottom - 10);
+    ctx.lineTo(left, top + 14); ctx.quadraticCurveTo(left, top - 4, left + W * 0.08, top - 6);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(200,240,225,.06)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(220,250,240,.45)'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.restore();
+    // tapa
+    ctx.fillStyle = '#b8901a'; ctx.fillRect(left + W * 0.06, H * 0.015, (right - left) - W * 0.12, H * 0.035);
+
+    // clips
+    let animating = false;
+    for (let i = 0; i < n; i++) {
+      const row = Math.floor(i / cols), col = i % cols;
+      const tx = left + (col + 0.5) * colW + (seeded(i, 1) - 0.5) * colW * 0.5;
+      const ty = bottom - (row + 0.5) * rowH + (seeded(i, 2) - 0.5) * rowH * 0.4;
+      let y = ty, alpha = 1;
+      if (i >= animateFrom) {
+        const delay = (i - animateFrom) * 90, dur = 650;
+        const p = Math.min(1, Math.max(0, (now - t0 - delay) / dur));
+        if (p < 1) animating = true;
+        const e = p < 1 ? 1 - Math.pow(1 - p, 3) : 1;
+        y = H * 0.05 + (ty - H * 0.05) * e; alpha = p > 0 ? 1 : 0;
+      }
+      if (!alpha) continue;
+      const ang = (seeded(i, 3) - 0.5) * 2.6;
+      const color = jar.clips[i];
+      ctx.save(); ctx.translate(tx, y); ctx.rotate(ang);
+      ctx.strokeStyle = COLORS[color].hex; ctx.lineWidth = 2; ctx.lineCap = 'round';
+      if (color === 'GOLD') { ctx.shadowColor = '#ffd75a'; ctx.shadowBlur = 8; }
+      const L = clipLen, w = L * 0.32;
+      roundRect(ctx, -w / 2, -L / 2, w, L, w / 2); ctx.stroke();
+      roundRect(ctx, -w / 4, -L / 2 + L * 0.18, w / 2, L * 0.6, w / 4); ctx.stroke();
+      ctx.restore();
+    }
+    // líneas de hitos
+    jar.milestones.forEach(m => {
+      const y = bottom - (m.target / cols) * rowH;
+      ctx.save(); ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = n >= m.target ? '#f2c230' : 'rgba(255,255,255,.45)'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(left - 6, y); ctx.lineTo(right + 6, y); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = n >= m.target ? '#f2c230' : '#cfe3da';
+      ctx.font = '600 11px "DM Sans", sans-serif'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+      ctx.fillText(m.name, left - 9, y);
+      ctx.textAlign = 'left'; ctx.font = '500 11px "DM Mono", monospace';
+      ctx.fillText(Math.round((Math.min(n, m.target) / m.target) * 100) + '%', right + 9, y);
+      ctx.restore();
+    });
+    if (animating) requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+}
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+
+function renderFrascos() {
+  const el = $('#tab-frascos');
+  el.innerHTML = `
+    <h2>Frascos</h2>
+    <p class="sub">Cada clip que apuestas cae en el frasco del hábito que lo generó. Al llegar a una línea, canjeas ese premio.</p>
+    ${S.jars.map(j => `<div class="card jar-card">
+      <div class="row"><div class="habit-name grow">${esc(j.name)}</div><div class="habit-meta">${j.clips.length} clips</div></div>
+      <canvas data-jar="${j.id}"></canvas>
+      ${j.milestones.map((m, mi) => `<div class="ms ${m.redeemed ? 'done' : ''}">
+        <span><b>${esc(m.name)}</b> · ${esc(m.prize)}</span>
+        ${m.redeemed ? '<span class="k">canjeado</span>'
+          : j.clips.length >= m.target ? `<button class="btn small gold" data-act="redeem" data-jar="${j.id}" data-m="${mi}">Canjear</button>`
+          : `<span class="k">${j.clips.length}/${m.target}</span>`}
+      </div>`).join('')}
+    </div>`).join('')}`;
+  if ($('#tab-frascos').classList.contains('active')) paintJars();
+}
+function paintJars() {
+  S.jars.forEach(j => {
+    const cv = document.querySelector(`canvas[data-jar="${j.id}"]`);
+    if (!cv) return;
+    drawJar(cv, j, Math.min(j.seen || 0, j.clips.length));
+    j.seen = j.clips.length;
+  });
+  save();
+}
+
+function renderAjustes() {
+  const el = $('#tab-ajustes');
+  const total = Object.values(S.wheel).reduce((a, b) => a + Number(b || 0), 0);
+  el.innerHTML = `
+    <h2>Ajustes</h2>
+    <h3>Hábitos</h3>
+    ${S.habits.map(h => `<div class="card">
+      <label class="lbl">Nombre</label><input class="input" data-set="habit" data-id="${h.id}" data-f="name" value="${esc(h.name)}">
+      <div class="row">
+        <div class="grow"><label class="lbl">Unidad</label><input class="input" data-set="habit" data-id="${h.id}" data-f="unit" value="${esc(h.unit)}"></div>
+        <div><label class="lbl">Por clip</label><input class="input num" type="number" min="1" data-set="habit" data-id="${h.id}" data-f="perClip" value="${h.perClip}"></div>
+      </div>
+      <label class="lbl">Frasco</label>
+      <select class="input" data-set="habit" data-id="${h.id}" data-f="jarId">${S.jars.map(j => `<option value="${j.id}" ${j.id === h.jarId ? 'selected' : ''}>${esc(j.name)}</option>`).join('')}</select>
+      <button class="btn small danger" style="margin-top:10px" data-act="del-habit" data-id="${h.id}">Eliminar hábito</button>
+    </div>`).join('')}
+    <button class="btn" style="width:100%" data-act="add-habit">+ Agregar hábito</button>
+
+    <h3>Premios de la ruleta</h3>
+    <div class="card">
+      ${['T1', 'T2', 'T3', 'J1', 'J2', 'J3'].map(k => `
+        <label class="lbl">${k.startsWith('J') ? 'Jackpot nivel ' + k[1] : 'Tier ' + k[1]} · texto y minutos (0 = sin cronómetro)</label>
+        <div class="set-row"><input class="input" data-set="prize" data-k="${k}" data-f="text" value="${esc(S.prizes[k].text)}">
+        <input class="input num" type="number" min="0" data-set="prize" data-k="${k}" data-f="minutes" value="${S.prizes[k].minutes}"></div>`).join('')}
+    </div>
+
+    <h3>Frascos e hitos</h3>
+    ${S.jars.map(j => `<div class="card">
+      <label class="lbl">Nombre del frasco</label><input class="input" data-set="jar" data-id="${j.id}" data-f="name" value="${esc(j.name)}">
+      ${j.milestones.map((m, mi) => `<label class="lbl">${esc(m.name)}: premio y clips necesarios</label>
+        <div class="set-row"><input class="input" data-set="ms" data-id="${j.id}" data-m="${mi}" data-f="prize" value="${esc(m.prize)}">
+        <input class="input num" type="number" min="1" data-set="ms" data-id="${j.id}" data-m="${mi}" data-f="target" value="${m.target}"></div>`).join('')}
+      ${S.jars.length > 1 ? `<button class="btn small danger" style="margin-top:8px" data-act="del-jar" data-id="${j.id}">Eliminar frasco</button>` : ''}
+    </div>`).join('')}
+    <button class="btn" style="width:100%" data-act="add-jar">+ Agregar frasco</button>
+
+    <h3>Ruleta principal</h3>
+    <div class="card">
+      <div class="set-grid">${Object.keys(SEG).map(k => `<div><label>${SEG[k].label}</label>
+        <input class="input" type="number" min="0" data-set="wheel" data-k="${k}" value="${S.wheel[k]}"></div>`).join('')}</div>
+      <p class="note">Total: ${total} casillas. Cada casilla tiene la misma probabilidad (Bonus ${(S.wheel.BONUS / total * 100).toFixed(0)}%, Jackpot ${(S.wheel.JACKPOT / total * 100).toFixed(0)}%).</p>
+      <label class="lbl">Probabilidad del clip dorado (%)</label>
+      <input class="input num" type="number" min="0" max="100" step="0.5" data-set="gold" value="${S.goldPct}">
+    </div>
+
+    <h3>Copia de seguridad</h3>
+    <div class="card">
+      <p class="note" style="margin-top:0">Tus datos se guardan solo en este navegador. Descarga una copia de vez en cuando o para pasarlos a otro dispositivo.</p>
+      <div class="row" style="flex-wrap:wrap">
+        <button class="btn small" data-act="export">Descargar copia</button>
+        <label class="btn small" style="display:inline-block">Cargar copia<input type="file" accept="application/json" id="importFile" hidden></label>
+        <button class="btn small danger" data-act="reset">Borrar todo</button>
+      </div>
+    </div>`;
+}
+
+function renderAll() {
+  renderInventory(); renderBanners(); renderHabitos(); renderRuleta(); renderFrascos(); renderAjustes();
+}
+
+// ---------- Modal y toast ----------
+function openModal(html, locked) {
+  $('#modalCard').innerHTML = html;
+  $('#modal').classList.remove('hidden');
+  $('#modal').dataset.locked = locked ? '1' : '';
+}
+function closeModal() { $('#modal').classList.add('hidden'); $('#modalCard').innerHTML = ''; bonusWheel = null; }
+let toastT;
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.remove('hidden');
+  clearTimeout(toastT); toastT = setTimeout(() => t.classList.add('hidden'), 2800);
+}
+
+function switchTab(name) {
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + name));
+  document.querySelectorAll('.tabbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  if (name === 'ruleta' && mainWheel) mainWheel.resize();
+  if (name === 'frascos') paintJars();
+  window.scrollTo({ top: 0 });
+}
+
+// ---------- Eventos ----------
+document.addEventListener('click', e => {
+  const tabBtn = e.target.closest('.tabbar button');
+  if (tabBtn) { switchTab(tabBtn.dataset.tab); return; }
+  if (e.target.id === 'modal' && !$('#modal').dataset.locked) { closeModal(); return; }
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  const act = b.dataset.act, id = b.dataset.id;
+  switch (act) {
+    case 'close': closeModal(); break;
+    case 'goto-ruleta': closeModal(); switchTab('ruleta'); break;
+    case 'goto-habitos': closeModal(); switchTab('habitos'); break;
+    case 'log': {
+      const v = Number($('#amt-' + id).value);
+      if (v > 0) logHabit(id, v); else toast('Escribe una cantidad');
+      break;
+    }
+    case 'complete': {
+      const h = S.habits.find(x => x.id === id);
+      logHabit(id, threshold(h) - h.progress);
+      break;
+    }
+    case 'chip': toggleChip(b.dataset.color); break;
+    case 'spin': spinMain(); break;
+    case 'open-bonus': openBonus(); break;
+    case 'spin-bonus': spinBonus(); break;
+    case 'start-prize': {
+      const p = S.prizes[b.dataset.key];
+      S.prizeTimer = { label: p.text, endsAt: Date.now() + p.minutes * 60000 };
+      save(); renderBanners(); toast(`Cronómetro de ${p.minutes} min en marcha`);
+      b.remove();
+      if (!$('#modalCard [data-act="open-bonus"]')) closeModal();
+      break;
+    }
+    case 'stop-prize': S.prizeTimer = null; save(); renderBanners(); break;
+    case 'redeem': {
+      const j = jarById(b.dataset.jar), m = j.milestones[Number(b.dataset.m)];
+      m.redeemed = true; save(); fanfare(true);
+      openModal(`<h2>${esc(j.name)} · ${esc(m.name)}</h2><div class="big">¡Hito alcanzado!</div>
+        <div class="prize-text">${esc(m.prize)}</div><div class="btns"><button class="btn gold" data-act="close">¡A disfrutarlo!</button></div>`);
+      renderFrascos(); paintJars();
+      break;
+    }
+    case 'add-habit':
+      S.habits.push({ id: uid(), name: 'Nuevo hábito', unit: 'unidades', perClip: 10, jarId: S.jars[0].id, progress: 0 });
+      save(); renderAll(); break;
+    case 'del-habit':
+      if (confirm('¿Eliminar este hábito?')) { S.habits = S.habits.filter(h => h.id !== id); save(); renderAll(); }
+      break;
+    case 'add-jar':
+      S.jars.push({ id: uid(), name: 'Nuevo frasco', clips: [], seen: 0, milestones: [
+        { name: 'Mini', target: 25, prize: 'Define tu premio', redeemed: false },
+        { name: 'Mid', target: 60, prize: 'Define tu premio', redeemed: false },
+        { name: 'Moonshot', target: 120, prize: 'Define tu premio', redeemed: false }] });
+      save(); renderAll(); break;
+    case 'del-jar':
+      if (confirm('¿Eliminar este frasco? Sus clips se pierden.')) {
+        S.jars = S.jars.filter(j => j.id !== id);
+        S.habits.forEach(h => { if (h.jarId === id) h.jarId = S.jars[0].id; });
+        S.inventory.forEach(c => { if (c.jarId === id) c.jarId = S.jars[0].id; });
+        save(); renderAll();
+      }
+      break;
+    case 'export': {
+      const blob = new Blob([JSON.stringify(S, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+      a.download = `casino-habitos-${new Date().toISOString().slice(0, 10)}.json`; a.click();
+      break;
+    }
+    case 'reset':
+      if (confirm('¿Borrar todos tus datos y empezar de cero?')) { S = defaultState(); stake = { color: null, n: 0 }; save(); renderAll(); }
+      break;
+  }
+});
+
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.id === 'importFile' && t.files[0]) {
+    t.files[0].text().then(txt => {
+      try { const d = JSON.parse(txt); if (!d.habits || !d.jars) throw 0; S = d; save(); renderAll(); toast('Copia cargada'); }
+      catch (err) { toast('Ese archivo no es una copia válida'); }
+    });
+    return;
+  }
+  const set = t.dataset.set; if (!set) return;
+  const f = t.dataset.f;
+  if (set === 'habit') {
+    const h = S.habits.find(x => x.id === t.dataset.id);
+    h[f] = f === 'perClip' ? Math.max(1, Number(t.value) || 1) : t.value;
+  } else if (set === 'prize') {
+    S.prizes[t.dataset.k][f] = f === 'minutes' ? Math.max(0, Number(t.value) || 0) : t.value;
+  } else if (set === 'jar') {
+    jarById(t.dataset.id).name = t.value;
+  } else if (set === 'ms') {
+    const m = jarById(t.dataset.id).milestones[Number(t.dataset.m)];
+    m[f] = f === 'target' ? Math.max(1, Number(t.value) || 1) : t.value;
+  } else if (set === 'wheel') {
+    S.wheel[t.dataset.k] = Math.max(0, Math.floor(Number(t.value) || 0));
+    if (Object.values(S.wheel).reduce((a, b) => a + b, 0) === 0) S.wheel.T1 = 1;
+  } else if (set === 'gold') {
+    S.goldPct = Math.min(100, Math.max(0, Number(t.value) || 0));
+  }
+  save();
+  renderInventory(); renderHabitos(); renderRuleta(); renderFrascos();
+  if (set === 'wheel') renderAjustes();
+});
+
+// Pulso de cada segundo: cronómetros
+setInterval(() => {
+  if (S.discount && S.discount.expiresAt <= Date.now()) {
+    S.discount = null; save(); renderHabitos();
+    toast('Se acabó el tiempo del descuento'); vibrate([200, 100, 200]); notify('Se acabó el tiempo del descuento.');
+  }
+  if (S.prizeTimer && S.prizeTimer.endsAt <= Date.now()) {
+    S.prizeTimer = null; save();
+    toast('Se acabó tu premio. ¡A volver al hábito!'); fanfare(false); notify('Se acabó el tiempo de tu premio.');
+  }
+  renderBanners();
+}, 1000);
+
+window.addEventListener('resize', () => { if (mainWheel && !mainWheel.spinning) mainWheel.resize(); });
+
+renderAll();
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (mainWheel && !mainWheel.spinning) mainWheel.draw(); });
