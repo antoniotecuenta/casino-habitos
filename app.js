@@ -35,6 +35,12 @@ const STORE_KEY = 'casino-habitos-v1';
 
 const uid = () => Math.random().toString(36).slice(2, 10);
 
+function emptyPrizes() {
+  return Object.fromEntries(['T1', 'T2', 'T3', 'J1', 'J2', 'J3'].map(k => [k, { text: '', minutes: 0 }]));
+}
+const prizeName = k => k.startsWith('J') ? `Jackpot nivel ${k[1]}` : `Tier ${k[1]}`;
+const prizeText = k => (S.prizes[k] && S.prizes[k].text.trim()) || `Premio ${prizeName(k)} (defínelo en Ajustes)`;
+const msPrize = m => (m.prize || '').trim() || 'Sin premio definido';
 function defaultState() {
   const jars = [
     { id: uid(), name: 'Escritura' },
@@ -44,26 +50,16 @@ function defaultState() {
   ].map(j => ({
     ...j, clips: [], seen: 0,
     milestones: [
-      { name: 'Mini',     target: 150,  prize: 'Define tu premio', redeemed: false },
-      { name: 'Mid',      target: 400,  prize: 'Define tu premio', redeemed: false },
-      { name: 'Moonshot', target: 1000, prize: 'Define tu premio', redeemed: false },
+      { name: 'Mini',     target: 150,  prize: '', redeemed: false },
+      { name: 'Mid',      target: 400,  prize: '', redeemed: false },
+      { name: 'Moonshot', target: 1000, prize: '', redeemed: false },
     ],
   }));
   return {
-    habits: [
-      { id: uid(), name: 'Escribir', unit: 'palabras', perClip: 125, jarId: jars[0].id, progress: 0 },
-      { id: uid(), name: 'Burpees',  unit: 'burpees',  perClip: 15,  jarId: jars[2].id, progress: 0 },
-    ],
+    habits: [],
     jars,
     inventory: [],
-    prizes: {
-      T1: { text: '3 minutos de redes', minutes: 3 },
-      T2: { text: '8 minutos de redes', minutes: 8 },
-      T3: { text: '15 minutos de redes', minutes: 15 },
-      J1: { text: 'Jackpot nivel 1: 10 minutos de juego', minutes: 10 },
-      J2: { text: 'Jackpot nivel 2: 20 minutos de juego', minutes: 20 },
-      J3: { text: 'Jackpot nivel 3: 30 minutos de lo que quieras', minutes: 30 },
-    },
+    prizes: emptyPrizes(),
     // Proporciones tomadas de la ruleta "Hábitos" de wheelofnames (50 casillas)
     wheel: { T1: 16, T2: 14, T3: 11, BONUS: 8, JACKPOT: 1 },
     goldPct: 2,
@@ -85,6 +81,13 @@ try {
   const t = j.milestones.map(m => m.target).join(',');
   if (t === '25,60,120') [150, 400, 1000].forEach((v, i) => j.milestones[i].target = v);
 });
+(function migrateExamples() {
+  const oldPrize = /^(\d+ minutos de redes|Jackpot nivel \d: .*)$/;
+  Object.keys(S.prizes || {}).forEach(k => { if (oldPrize.test(S.prizes[k].text)) S.prizes[k] = { text: '', minutes: 0 }; });
+  (S.jars || []).forEach(j => j.milestones.forEach(m => { if (m.prize === 'Define tu premio') m.prize = ''; }));
+  S.habits = (S.habits || []).filter(h => !((h.name === 'Escribir' && h.perClip === 125 && h.unit === 'palabras') ||
+    (h.name === 'Burpees' && h.perClip === 15 && h.unit === 'burpees')));
+})();
 function save() {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch (e) { /* sin almacenamiento */ }
 }
@@ -339,7 +342,7 @@ function resolveMain(landed, level, color, nClips) {
     if (t > level) lockedMsg = `🔒 Cayó en Tier ${t}, pero giraste con nivel ${level}. Cobras Tier ${paid}.`;
     big = paid === 3;
   }
-  const prize = S.prizes[tierKey];
+  const prize = { text: prizeText(tierKey), minutes: S.prizes[tierKey].minutes };
   S.history.unshift({ at: Date.now(), landed, level, paid: tierKey });
   S.history = S.history.slice(0, 30);
   save();
@@ -440,7 +443,7 @@ function renderHabitos() {
     ${S.habits.length ? S.habits.map(h => {
       const th = threshold(h), pct = Math.min(100, (h.progress / th) * 100);
       return `<div class="card">
-        <div class="row"><div class="grow"><div class="habit-name">${esc(h.name)}${d ? `<span class="disc-tag">−${d.pct}%</span>` : ''}</div>
+        <div class="row"><div class="grow"><div class="habit-name">${esc(h.name || 'Hábito sin nombre')}${d ? `<span class="disc-tag">−${d.pct}%</span>` : ''}</div>
         <div class="habit-meta">${th} ${esc(h.unit)} = 1 clip · frasco ${esc(jarById(h.jarId).name)}</div></div></div>
         <div class="bar"><i style="width:${pct}%"></i></div>
         <div class="habit-meta">${h.progress} / ${th} ${esc(h.unit)}</div>
@@ -450,7 +453,7 @@ function renderHabitos() {
         </div>
         <button class="btn gold" style="width:100%;margin-top:8px" data-act="complete" data-id="${h.id}">Completé ${th - h.progress} ${esc(h.unit)} → sacar clip</button>
       </div>`;
-    }).join('') : '<div class="empty">Todavía no tienes hábitos. Créalos en Ajustes.</div>'}`;
+    }).join('') : '<div class="empty">Todavía no tienes hábitos.<br><br><button class="btn gold" data-act="first-habit">Crear mi primer hábito</button></div>'}`;
 }
 
 function renderRuleta() {
@@ -474,7 +477,7 @@ function renderRuleta() {
     <button class="btn gold" id="spinBtn" style="width:100%" data-act="spin" ${level ? '' : 'disabled'}>
       ${level ? `Girar con nivel ${level}` : (S.inventory.length ? 'Toca un color para apostar' : 'Necesitas clips: haz un hábito')}</button>
     <h3>Últimos giros</h3>
-    <div class="hist">${S.history.length ? S.history.slice(0, 8).map(h => `<div>${new Date(h.at).toLocaleString('es-EC', { dateStyle: 'short', timeStyle: 'short' })} · nivel ${h.level} · cayó ${esc(SEG[h.landed].label)} → ${esc(S.prizes[h.paid]?.text || h.paid)}</div>`).join('') : '<div>Aún no has girado.</div>'}</div>`;
+    <div class="hist">${S.history.length ? S.history.slice(0, 8).map(h => `<div>${new Date(h.at).toLocaleString('es-EC', { dateStyle: 'short', timeStyle: 'short' })} · nivel ${h.level} · cayó ${esc(SEG[h.landed].label)} → ${esc(prizeText(h.paid))}</div>`).join('') : '<div>Aún no has girado.</div>'}</div>`;
   mainWheel = new Wheel($('#mainCanvas'), seq.map(k => SEG[k]), { rot: S.rot || 0, font: 0.03 });
 }
 
@@ -570,7 +573,7 @@ function renderFrascos() {
       <div class="row"><div class="habit-name grow">${esc(j.name)}</div><div class="habit-meta">${j.clips.length} clips</div></div>
       <canvas data-jar="${j.id}"></canvas>
       ${j.milestones.map((m, mi) => `<div class="ms ${m.redeemed ? 'done' : ''}">
-        <span><b>${esc(m.name)}</b> · ${esc(m.prize)}</span>
+        <span><b>${esc(m.name)}</b> · ${esc(msPrize(m))}</span>
         ${m.redeemed ? '<span class="k">canjeado</span>'
           : j.clips.length >= m.target ? `<button class="btn small gold" data-act="redeem" data-jar="${j.id}" data-m="${mi}">Canjear</button>`
           : `<span class="k">${j.clips.length}/${m.target}</span>`}
@@ -595,9 +598,9 @@ function renderAjustes() {
     <h2>Ajustes</h2>
     <h3>Hábitos</h3>
     ${S.habits.map(h => `<div class="card">
-      <label class="lbl">Nombre</label><input class="input" data-set="habit" data-id="${h.id}" data-f="name" value="${esc(h.name)}">
+      <label class="lbl">Nombre</label><input class="input" data-set="habit" data-id="${h.id}" data-f="name" placeholder="Ej.: Escribir" value="${esc(h.name)}">
       <div class="row">
-        <div class="grow"><label class="lbl">Unidad</label><input class="input" data-set="habit" data-id="${h.id}" data-f="unit" value="${esc(h.unit)}"></div>
+        <div class="grow"><label class="lbl">Unidad</label><input class="input" data-set="habit" data-id="${h.id}" data-f="unit" placeholder="Ej.: palabras" value="${esc(h.unit)}"></div>
         <div><label class="lbl">Por clip</label><input class="input num" type="number" min="1" data-set="habit" data-id="${h.id}" data-f="perClip" value="${h.perClip}"></div>
       </div>
       <label class="lbl">Frasco</label>
@@ -610,7 +613,7 @@ function renderAjustes() {
     <div class="card">
       ${['T1', 'T2', 'T3', 'J1', 'J2', 'J3'].map(k => `
         <label class="lbl">${k.startsWith('J') ? 'Jackpot nivel ' + k[1] : 'Tier ' + k[1]} · texto y minutos (0 = sin cronómetro)</label>
-        <div class="set-row"><input class="input" data-set="prize" data-k="${k}" data-f="text" value="${esc(S.prizes[k].text)}">
+        <div class="set-row"><input class="input" data-set="prize" data-k="${k}" data-f="text" placeholder="Ej.: 5 minutos de redes" value="${esc(S.prizes[k].text)}">
         <input class="input num" type="number" min="0" data-set="prize" data-k="${k}" data-f="minutes" value="${S.prizes[k].minutes}"></div>`).join('')}
     </div>
 
@@ -618,7 +621,7 @@ function renderAjustes() {
     ${S.jars.map(j => `<div class="card">
       <label class="lbl">Nombre del frasco</label><input class="input" data-set="jar" data-id="${j.id}" data-f="name" value="${esc(j.name)}">
       ${j.milestones.map((m, mi) => `<label class="lbl">${esc(m.name)}: premio y clips necesarios</label>
-        <div class="set-row"><input class="input" data-set="ms" data-id="${j.id}" data-m="${mi}" data-f="prize" value="${esc(m.prize)}">
+        <div class="set-row"><input class="input" data-set="ms" data-id="${j.id}" data-m="${mi}" data-f="prize" placeholder="Ej.: una cena fuera" value="${esc(m.prize)}">
         <input class="input num" type="number" min="1" data-set="ms" data-id="${j.id}" data-m="${mi}" data-f="target" value="${m.target}"></div>`).join('')}
       ${S.jars.length > 1 ? `<button class="btn small danger" style="margin-top:8px" data-act="del-jar" data-id="${j.id}">Eliminar frasco</button>` : ''}
     </div>`).join('')}
@@ -696,7 +699,7 @@ document.addEventListener('click', e => {
     case 'spin-bonus': spinBonus(); break;
     case 'start-prize': {
       const p = S.prizes[b.dataset.key];
-      S.prizeTimer = { label: p.text, endsAt: Date.now() + p.minutes * 60000 };
+      S.prizeTimer = { label: prizeText(b.dataset.key), endsAt: Date.now() + p.minutes * 60000 };
       save(); renderBanners(); toast(`Cronómetro de ${p.minutes} min en marcha`);
       b.remove();
       if (!$('#modalCard [data-act="open-bonus"]')) closeModal();
@@ -707,21 +710,26 @@ document.addEventListener('click', e => {
       const j = jarById(b.dataset.jar), m = j.milestones[Number(b.dataset.m)];
       m.redeemed = true; save(); fanfare(true);
       openModal(`<h2>${esc(j.name)} · ${esc(m.name)}</h2><div class="big">¡Hito alcanzado!</div>
-        <div class="prize-text">${esc(m.prize)}</div><div class="btns"><button class="btn gold" data-act="close">¡A disfrutarlo!</button></div>`);
+        <div class="prize-text">${esc(msPrize(m))}</div><div class="btns"><button class="btn gold" data-act="close">¡A disfrutarlo!</button></div>`);
       renderFrascos(); paintJars();
       break;
     }
+    case 'first-habit':
+      S.habits.push({ id: uid(), name: '', unit: 'unidades', perClip: 10, jarId: S.jars[0].id, progress: 0 });
+      save(); renderAll(); switchTab('ajustes');
+      setTimeout(() => { const i = document.querySelector('[data-set="habit"][data-f="name"]'); if (i) i.focus(); }, 50);
+      break;
     case 'add-habit':
-      S.habits.push({ id: uid(), name: 'Nuevo hábito', unit: 'unidades', perClip: 10, jarId: S.jars[0].id, progress: 0 });
+      S.habits.push({ id: uid(), name: '', unit: 'unidades', perClip: 10, jarId: S.jars[0].id, progress: 0 });
       save(); renderAll(); break;
     case 'del-habit':
       if (confirm('¿Eliminar este hábito?')) { S.habits = S.habits.filter(h => h.id !== id); save(); renderAll(); }
       break;
     case 'add-jar':
       S.jars.push({ id: uid(), name: 'Nuevo frasco', clips: [], seen: 0, milestones: [
-        { name: 'Mini', target: 150, prize: 'Define tu premio', redeemed: false },
-        { name: 'Mid', target: 400, prize: 'Define tu premio', redeemed: false },
-        { name: 'Moonshot', target: 1000, prize: 'Define tu premio', redeemed: false }] });
+        { name: 'Mini', target: 150, prize: '', redeemed: false },
+        { name: 'Mid', target: 400, prize: '', redeemed: false },
+        { name: 'Moonshot', target: 1000, prize: '', redeemed: false }] });
       save(); renderAll(); break;
     case 'del-jar':
       if (confirm('¿Eliminar este frasco? Sus clips se pierden.')) {
