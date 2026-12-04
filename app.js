@@ -39,15 +39,20 @@ function emptyPrizes() {
   return Object.fromEntries(['T1', 'T2', 'T3', 'J1', 'J2', 'J3'].map(k => [k, { text: '', minutes: 0 }]));
 }
 const PKEYS = ['T1', 'T2', 'T3', 'J1', 'J2', 'J3'];
-const BANK_HINT = { T1: 'Ej.: 5 minutos de redes', T2: 'Ej.: un episodio de serie', T3: 'Ej.: una película completa',
-  J1: 'Ej.: un postre especial', J2: 'Ej.: pedir la cena', J3: 'Ej.: un libro que quieras' };
+const BANK_HINT = { T1: 'Ej.: Coca-Cola', T2: 'Ej.: minutos de serie', T3: 'Ej.: película completa',
+  J1: 'Ej.: postre especial', J2: 'Ej.: cena pedida', J3: 'Ej.: libro que quieras' };
 const prizeName = k => k.startsWith('J') ? `Jackpot nivel ${k[1]}` : `Tier ${k[1]}`;
 const emptyBank = () => Object.fromEntries(PKEYS.map(k => [k, []]));
 const bankItems = k => ((S.bank && S.bank[k]) || []).filter(p => (p.text || '').trim());
+// Premio = cantidad + texto ("2" + "Coca-Colas", "15" + "minutos de redes").
+// Si el texto habla de minutos, la cantidad se usa como cronómetro.
+const qtyOf = p => Number(p.qty ?? p.minutes ?? 1) || 0;
+const prizeLabel = p => { const q = qtyOf(p), t = (p.text || '').trim(); return q > 0 && !/^\d/.test(t) ? `${q} ${t}` : t; };
+const timerMinutes = p => /\bmin(uto|utos|s)?\b/i.test(p.text || '') ? qtyOf(p) : 0;
 // Saca un premio al azar del banco de ese nivel (distinto de `avoid` si se puede)
 function drawPrize(k, avoid) {
   const items = bankItems(k);
-  if (!items.length) return { id: null, text: `Agrega premios al banco de ${prizeName(k)} en Ajustes`, minutes: 0 };
+  if (!items.length) return { id: null, text: `Agrega premios al banco de ${prizeName(k)} en Ajustes`, qty: 0 };
   const pool = items.length > 1 && avoid ? items.filter(p => p.id !== avoid) : items;
   return pool[Math.floor(Math.random() * pool.length)];
 }
@@ -104,9 +109,12 @@ function migrate() {
 function migrateBank() {
   if (!S.bank) {
     S.bank = emptyBank();
-    PKEYS.forEach(k => { const p = S.prizes && S.prizes[k]; if (p && (p.text || '').trim()) S.bank[k].push({ id: uid(), text: p.text, minutes: p.minutes || 0 }); });
+    PKEYS.forEach(k => { const p = S.prizes && S.prizes[k]; if (p && (p.text || '').trim()) S.bank[k].push({ id: uid(), text: p.text, qty: p.minutes || 1 }); });
   }
-  PKEYS.forEach(k => { if (!Array.isArray(S.bank[k])) S.bank[k] = []; });
+  PKEYS.forEach(k => {
+    if (!Array.isArray(S.bank[k])) S.bank[k] = [];
+    S.bank[k].forEach(p => { if (p.qty === undefined) { p.qty = p.minutes || 1; delete p.minutes; } });
+  });
   delete S.prizes;
 }
 migrate(); migrateBank();
@@ -440,9 +448,10 @@ let curPrize = null;
 function prizeBoxHTML() {
   const { key, prize, rerolled, bonus, started } = curPrize;
   const canReroll = !rerolled && !started && bankItems(key).length > 1;
-  return `<div class="prize-text">${esc(prize.text)}</div>
+  const mins = timerMinutes(prize);
+  return `<div class="prize-text">${esc(prizeLabel(prize))}</div>
     <div class="btns" style="margin-top:0">
-      ${prize.minutes > 0 && !started ? `<button class="btn ${bonus ? '' : 'gold'}" data-act="start-prize">Empezar mis ${prize.minutes} min</button>` : ''}
+      ${mins > 0 && !started ? `<button class="btn ${bonus ? '' : 'gold'}" data-act="start-prize">Empezar cronómetro de ${mins} min</button>` : ''}
       ${canReroll ? '<button class="btn ghost" data-act="reroll-prize">Cambiar premio (solo una vez)</button>' : ''}
     </div>`;
 }
@@ -461,7 +470,7 @@ function resolveMain(landed, level, color, nClips) {
   }
   const prize = drawPrize(tierKey);
   curPrize = { key: tierKey, prize, rerolled: false, bonus };
-  S.history.unshift({ at: Date.now(), landed, level, paid: tierKey, text: prize.text });
+  S.history.unshift({ at: Date.now(), landed, level, paid: tierKey, text: prizeLabel(prize) });
   S.history = S.history.slice(0, 30);
   save();
   fanfare(big || bonus);
@@ -729,13 +738,13 @@ function renderAjustes() {
     <button class="btn" style="width:100%" data-act="add-habit">+ Agregar hábito</button>
 
     <h3>Banco de premios</h3>
-    <p class="note">Al ganar, sale un premio al azar del banco de ese nivel. Minutos = cronómetro del premio (0 = sin cronómetro).</p>
+    <p class="note">Al ganar, sale un premio al azar del banco de ese nivel. Escribe la cantidad y el premio: "2" + "Coca-Colas", "15" + "minutos de redes". Si el premio dice minutos, la app te ofrece un cronómetro.</p>
     ${PKEYS.map(k => `<div class="card">
       <div class="habit-name" style="margin-bottom:6px">${prizeName(k)}</div>
-      ${S.bank[k].length ? '<div class="bank-row" style="margin-bottom:2px"><span class="note" style="margin:0">Premio</span><span class="note" style="margin:0">Min</span><span></span></div>' : ''}
+      ${S.bank[k].length ? '<div class="bank-row" style="margin-bottom:2px"><span class="note" style="margin:0">Cant.</span><span class="note" style="margin:0">Premio</span><span></span></div>' : ''}
       ${S.bank[k].length ? S.bank[k].map(p => `<div class="bank-row">
+        <input class="input num" type="number" min="0" inputmode="numeric" data-set="bank" data-k="${k}" data-id="${p.id}" data-f="qty" value="${qtyOf(p)}" aria-label="Cantidad">
         <input class="input" data-set="bank" data-k="${k}" data-id="${p.id}" data-f="text" placeholder="${BANK_HINT[k]}" value="${esc(p.text)}">
-        <input class="input num" type="number" min="0" data-set="bank" data-k="${k}" data-id="${p.id}" data-f="minutes" value="${p.minutes}" aria-label="Minutos">
         <button class="btn small ghost" data-act="del-bank" data-k="${k}" data-id="${p.id}" aria-label="Quitar premio">✕</button>
       </div>`).join('') : '<p class="note" style="margin-top:0">Sin premios todavía.</p>'}
       <button class="btn small" style="margin-top:6px" data-act="add-bank" data-k="${k}">+ Agregar premio</button>
@@ -836,9 +845,10 @@ document.addEventListener('click', e => {
     case 'start-prize': {
       if (!curPrize) break;
       const p = curPrize.prize;
-      S.prizeTimer = { label: p.text, endsAt: Date.now() + p.minutes * 60000 };
+      const mins = timerMinutes(p);
+      S.prizeTimer = { label: prizeLabel(p), endsAt: Date.now() + mins * 60000 };
       curPrize.started = true;
-      save(); renderBanners(); toast(`Cronómetro de ${p.minutes} min en marcha`);
+      save(); renderBanners(); toast(`Cronómetro de ${mins} min en marcha`);
       if (!$('#modalCard [data-act="open-bonus"]')) closeModal();
       else $('#prizeBox').innerHTML = prizeBoxHTML();
       break;
@@ -847,12 +857,12 @@ document.addEventListener('click', e => {
       if (!curPrize || curPrize.rerolled) break;
       curPrize.prize = drawPrize(curPrize.key, curPrize.prize.id);
       curPrize.rerolled = true;
-      if (S.history[0]) { S.history[0].text = curPrize.prize.text; save(); }
+      if (S.history[0]) { S.history[0].text = prizeLabel(curPrize.prize); save(); }
       $('#prizeBox').innerHTML = prizeBoxHTML(); tick(900, 0.08); renderRuleta();
       break;
     }
     case 'add-bank': {
-      S.bank[b.dataset.k].push({ id: uid(), text: '', minutes: 0 }); save(); renderAjustes();
+      S.bank[b.dataset.k].push({ id: uid(), text: '', qty: 1 }); save(); renderAjustes();
       setTimeout(() => { const all = document.querySelectorAll(`[data-set="bank"][data-k="${b.dataset.k}"][data-f="text"]`); const i = all[all.length - 1]; if (i) i.focus(); }, 50);
       break;
     }
@@ -934,7 +944,7 @@ document.addEventListener('change', e => {
     h[f] = f === 'perClip' ? Math.max(1, Number(t.value) || 1) : t.value;
   } else if (set === 'bank') {
     const p = S.bank[t.dataset.k].find(x => x.id === t.dataset.id);
-    if (p) p[f] = f === 'minutes' ? Math.max(0, Number(t.value) || 0) : t.value;
+    if (p) p[f] = f === 'qty' ? Math.max(0, Number(t.value) || 0) : t.value;
     save(); return;
   } else if (set === 'jar') {
     jarById(t.dataset.id).name = t.value;
