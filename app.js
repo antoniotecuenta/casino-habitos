@@ -41,23 +41,17 @@ function emptyPrizes() {
 const prizeName = k => k.startsWith('J') ? `Jackpot nivel ${k[1]}` : `Tier ${k[1]}`;
 const prizeText = k => (S.prizes[k] && S.prizes[k].text.trim()) || `Premio ${prizeName(k)} (defínelo en Ajustes)`;
 const msPrize = m => (m.prize || '').trim() || 'Sin premio definido';
+function newJar(name = '') {
+  return { id: uid(), name, clips: [], seen: 0, milestones: [
+    { name: 'Mini',     target: 150,  prize: '', redeemed: false },
+    { name: 'Mid',      target: 400,  prize: '', redeemed: false },
+    { name: 'Moonshot', target: 1000, prize: '', redeemed: false },
+  ] };
+}
 function defaultState() {
-  const jars = [
-    { id: uid(), name: 'Escritura' },
-    { id: uid(), name: 'Trabajo' },
-    { id: uid(), name: 'Ejercicio' },
-    { id: uid(), name: 'Hogar' },
-  ].map(j => ({
-    ...j, clips: [], seen: 0,
-    milestones: [
-      { name: 'Mini',     target: 150,  prize: '', redeemed: false },
-      { name: 'Mid',      target: 400,  prize: '', redeemed: false },
-      { name: 'Moonshot', target: 1000, prize: '', redeemed: false },
-    ],
-  }));
   return {
     habits: [],
-    jars,
+    jars: [],
     inventory: [],
     prizes: emptyPrizes(),
     // Proporciones tomadas de la ruleta "Hábitos" de wheelofnames (50 casillas)
@@ -65,7 +59,8 @@ function defaultState() {
     goldPct: 2,
     discount: null,        // { pct, expiresAt }
     prizeTimer: null,      // { label, endsAt }
-    lastJarId: jars[0].id,
+    lastJarId: null,
+    updatedAt: 0,
     history: [],
     rot: 0,
   };
@@ -76,7 +71,8 @@ let S;
 try {
   S = JSON.parse(localStorage.getItem(STORE_KEY)) || defaultState();
 } catch (e) { S = defaultState(); }
-// Migración: frascos que aún tienen los hitos viejos (25/60/120) pasan a 150/400/1000
+// Migraciones de versiones anteriores
+function migrate() {
 (S.jars || []).forEach(j => {
   const t = j.milestones.map(m => m.target).join(',');
   if (t === '25,60,120') [150, 400, 1000].forEach((v, i) => j.milestones[i].target = v);
@@ -87,14 +83,105 @@ try {
   (S.jars || []).forEach(j => j.milestones.forEach(m => { if (m.prize === 'Define tu premio') m.prize = ''; }));
   S.habits = (S.habits || []).filter(h => !((h.name === 'Escribir' && h.perClip === 125 && h.unit === 'palabras') ||
     (h.name === 'Burpees' && h.perClip === 15 && h.unit === 'burpees')));
+  const used = new Set([...S.habits.map(h => h.jarId), ...(S.inventory || []).map(c => c.jarId)]);
+  const DEF = ['Escritura', 'Trabajo', 'Ejercicio', 'Hogar'];
+  S.jars = (S.jars || []).filter(j => !(DEF.includes(j.name) && !j.clips.length && !used.has(j.id) &&
+    j.milestones.every(m => !m.prize && !m.redeemed)));
 })();
-function save() {
+}
+migrate();
+// save(): guarda y marca cambio (se sincroniza). saveLocal(): solo guarda en este navegador.
+function saveLocal() {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch (e) { /* sin almacenamiento */ }
+}
+function save() {
+  S.updatedAt = Date.now();
+  saveLocal();
+  Sync.schedulePush();
 }
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const jarById = id => S.jars.find(j => j.id === id) || S.jars[0];
+const jarById = id => S.jars.find(j => j.id === id) || S.jars[0] || null;
+
+// ---------- Nube: Supabase + entrar con GitHub (mismo proyecto que Bestiario y Orfeo) ----------
+const CFG = window.CASINO_CONFIG || {};
+const Sync = {
+  sb: null, uid: null, user: null, busy: false, again: false, timer: null, status: '',
+  get on() { return !!(CFG.supabaseUrl && CFG.supabaseAnonKey && window.supabase); },
+  setStatus(t, state) {
+    this.status = t;
+    const el = document.getElementById('syncStatus'); if (el) el.textContent = t;
+    const c = document.getElementById('cloudBtn'); if (c) { c.dataset.state = state || 'off'; c.title = t; }
+  },
+  init() {
+    if (!this.on) { this.setStatus('Guardado solo en este dispositivo'); return; }
+    this.setStatus('Conectando…', 'busy');
+    this.sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey,
+      { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, storageKey: 'casino-auth' } });
+    this.sb.auth.onAuthStateChange((ev, s) => {
+      this.session(s);
+      if (ev === 'SIGNED_IN' && location.hash.includes('access_token')) history.replaceState(null, '', location.pathname);
+    });
+    this.sb.auth.getSession().then(({ data }) => this.session(data.session)).catch(() => this.session(null));
+    document.addEventListener('visibilitychange', () => this.sync());
+    window.addEventListener('online', () => this.sync());
+    setInterval(() => this.sync(), 60000);
+  },
+  session(s) {
+    const before = this.uid;
+    this.uid = s && s.user ? s.user.id : null;
+    const md = (s && s.user && s.user.user_metadata) || {};
+    this.user = this.uid ? (md.user_name || md.preferred_username || s.user.email || 'tu cuenta') : null;
+    if (this.uid && this.uid !== before) this.sync();
+    if (!this.uid) this.setStatus('Solo en este dispositivo', 'off');
+    const card = document.getElementById('syncCard'); if (card) card.innerHTML = this.cardHTML();
+  },
+  schedulePush() {
+    if (!this.uid) return;
+    this.setStatus('Guardando…', 'busy');
+    clearTimeout(this.timer); this.timer = setTimeout(() => this.sync(), 1500);
+  },
+  // Gana la versión más reciente: la de este dispositivo o la de la nube.
+  async sync() {
+    if (!this.uid) return;
+    if (this.busy) { this.again = true; return; }
+    if ((mainWheel && mainWheel.spinning) || (bonusWheel && bonusWheel.spinning)) { setTimeout(() => this.sync(), 3000); return; }
+    this.busy = true; this.again = false;
+    try {
+      const r = await this.sb.from('casino').select('data,actualizado').eq('user_id', this.uid).maybeSingle();
+      if (r.error) throw r.error;
+      const remote = r.data && r.data.data, rTime = (r.data && Number(r.data.actualizado)) || 0, lTime = S.updatedAt || 0;
+      if (remote && rTime > lTime) {
+        S = remote; migrate(); saveLocal(); stake = { color: null, n: 0 }; renderAll();
+      } else if (!remote || lTime > rTime) {
+        const { error } = await this.sb.from('casino').upsert({ user_id: this.uid, data: S, actualizado: lTime || Date.now(), updated_at: new Date().toISOString() });
+        if (error) throw error;
+      }
+      this.setStatus('Sincronizado ✓', 'ok');
+    } catch (e) {
+      this.setStatus('Sin conexión · guardado en este dispositivo', 'err');
+    }
+    this.busy = false;
+    if (this.again) this.sync();
+  },
+  cardHTML() {
+    if (!this.on) return '<p class="note" style="margin-top:0">La sincronización no está configurada (revisa config.js). Todo se guarda en este dispositivo.</p>';
+    if (this.uid) return `<p style="margin-top:0">Sincronizando como <b>${esc(this.user)}</b>. Entra con GitHub en tus otros dispositivos para ver lo mismo.</p>
+      <p class="note" id="syncStatus">${esc(this.status)}</p>
+      <div class="row" style="flex-wrap:wrap"><button class="btn small" data-act="sync-now">Sincronizar ahora</button>
+      <button class="btn small ghost" data-act="sync-logout">Cerrar sesión</button></div>`;
+    return `<p style="margin-top:0">Entra con la misma cuenta de GitHub de Bestiario y Orfeo para tener tu casino en el celular y en la computadora.</p>
+      <button class="btn gold" style="width:100%" data-act="sync-login">Entrar con GitHub</button>
+      <p class="note" id="syncStatus">${esc(this.status)}</p>`;
+  },
+  async login(btn) {
+    btn.disabled = true; btn.textContent = 'Abriendo GitHub…';
+    const { error } = await this.sb.auth.signInWithOAuth({ provider: 'github', options: { redirectTo: location.origin + location.pathname } });
+    if (error) { btn.disabled = false; btn.textContent = 'Entrar con GitHub'; toast('No se pudo abrir GitHub: ' + error.message); }
+  },
+  async logout() { await this.sb.auth.signOut(); this.session(null); },
+};
 
 // ---------- Sonido y vibración ----------
 let actx;
@@ -312,7 +399,7 @@ async function spinMain() {
     const idx = S.inventory.findIndex(x => x.color === stake.color);
     if (idx < 0) break;
     const clip = S.inventory.splice(idx, 1)[0];
-    jarById(clip.jarId).clips.push(clip.color);
+    const jar = jarById(clip.jarId); if (jar) jar.clips.push(clip.color);
     spent.push(clip);
   }
   const usedColor = stake.color;
@@ -386,7 +473,7 @@ async function spinBonus() {
   }
   if (seg.key === 'GRATIS') {
     const color = drawClipColor();
-    S.inventory.push({ id: uid(), color, jarId: S.lastJarId || S.jars[0].id });
+    S.inventory.push({ id: uid(), color, jarId: S.lastJarId || (S.jars[0] && S.jars[0].id) });
     save(); renderAll(); fanfare(color === 'GOLD');
     out.innerHTML = `<div class="big">¡Clip gratis!</div>
       <div class="clip-reveal">${clipSVG(color, color === 'GOLD' ? 'shine' : '')}</div>
@@ -444,7 +531,7 @@ function renderHabitos() {
       const th = threshold(h), pct = Math.min(100, (h.progress / th) * 100);
       return `<div class="card">
         <div class="row"><div class="grow"><div class="habit-name">${esc(h.name || 'Hábito sin nombre')}${d ? `<span class="disc-tag">−${d.pct}%</span>` : ''}</div>
-        <div class="habit-meta">${th} ${esc(h.unit)} = 1 clip · frasco ${esc(jarById(h.jarId).name)}</div></div></div>
+        <div class="habit-meta">${th} ${esc(h.unit)} = 1 clip · frasco ${esc((jarById(h.jarId) || {}).name || 'sin frasco')}</div></div></div>
         <div class="bar"><i style="width:${pct}%"></i></div>
         <div class="habit-meta">${h.progress} / ${th} ${esc(h.unit)}</div>
         <div class="row" style="margin-top:10px">
@@ -569,6 +656,7 @@ function renderFrascos() {
   el.innerHTML = `
     <h2>Frascos</h2>
     <p class="sub">Cada clip que apuestas cae en el frasco del hábito que lo generó. Al llegar a una línea, canjeas ese premio.</p>
+    ${S.jars.length ? '' : '<div class="empty">Aún no tienes frascos. Se crean desde Ajustes o al crear tu primer hábito.</div>'}
     ${S.jars.map(j => `<div class="card jar-card">
       <div class="row"><div class="habit-name grow">${esc(j.name)}</div><div class="habit-meta">${j.clips.length} clips</div></div>
       <canvas data-jar="${j.id}"></canvas>
@@ -588,7 +676,7 @@ function paintJars() {
     drawJar(cv, j, Math.min(j.seen || 0, j.clips.length));
     j.seen = j.clips.length;
   });
-  save();
+  saveLocal();
 }
 
 function renderAjustes() {
@@ -604,7 +692,7 @@ function renderAjustes() {
         <div><label class="lbl">Por clip</label><input class="input num" type="number" min="1" data-set="habit" data-id="${h.id}" data-f="perClip" value="${h.perClip}"></div>
       </div>
       <label class="lbl">Frasco</label>
-      <select class="input" data-set="habit" data-id="${h.id}" data-f="jarId">${S.jars.map(j => `<option value="${j.id}" ${j.id === h.jarId ? 'selected' : ''}>${esc(j.name)}</option>`).join('')}</select>
+      <select class="input" data-set="habit" data-id="${h.id}" data-f="jarId">${S.jars.map(j => `<option value="${j.id}" ${j.id === h.jarId ? 'selected' : ''}>${esc(j.name || 'Frasco sin nombre')}</option>`).join('')}<option value="__new__">+ Crear frasco nuevo</option></select>
       <button class="btn small danger" style="margin-top:10px" data-act="del-habit" data-id="${h.id}">Eliminar hábito</button>
     </div>`).join('')}
     <button class="btn" style="width:100%" data-act="add-habit">+ Agregar hábito</button>
@@ -619,11 +707,11 @@ function renderAjustes() {
 
     <h3>Frascos e hitos</h3>
     ${S.jars.map(j => `<div class="card">
-      <label class="lbl">Nombre del frasco</label><input class="input" data-set="jar" data-id="${j.id}" data-f="name" value="${esc(j.name)}">
+      <label class="lbl">Nombre del frasco</label><input class="input" data-set="jar" data-id="${j.id}" data-f="name" placeholder="Ej.: Escritura" value="${esc(j.name)}">
       ${j.milestones.map((m, mi) => `<label class="lbl">${esc(m.name)}: premio y clips necesarios</label>
         <div class="set-row"><input class="input" data-set="ms" data-id="${j.id}" data-m="${mi}" data-f="prize" placeholder="Ej.: una cena fuera" value="${esc(m.prize)}">
         <input class="input num" type="number" min="1" data-set="ms" data-id="${j.id}" data-m="${mi}" data-f="target" value="${m.target}"></div>`).join('')}
-      ${S.jars.length > 1 ? `<button class="btn small danger" style="margin-top:8px" data-act="del-jar" data-id="${j.id}">Eliminar frasco</button>` : ''}
+      <button class="btn small danger" style="margin-top:8px" data-act="del-jar" data-id="${j.id}">Eliminar frasco</button>
     </div>`).join('')}
     <button class="btn" style="width:100%" data-act="add-jar">+ Agregar frasco</button>
 
@@ -636,9 +724,12 @@ function renderAjustes() {
       <input class="input num" type="number" min="0" max="100" step="0.5" data-set="gold" value="${S.goldPct}">
     </div>
 
+    <h3>Sincronizar con GitHub</h3>
+    <div class="card" id="syncCard">${Sync.cardHTML()}</div>
+
     <h3>Copia de seguridad</h3>
     <div class="card">
-      <p class="note" style="margin-top:0">Tus datos se guardan solo en este navegador. Descarga una copia de vez en cuando o para pasarlos a otro dispositivo.</p>
+      <p class="note" style="margin-top:0">Descarga una copia de tus datos como archivo, por si acaso.</p>
       <div class="row" style="flex-wrap:wrap">
         <button class="btn small" data-act="export">Descargar copia</button>
         <label class="btn small" style="display:inline-block">Cargar copia<input type="file" accept="application/json" id="importFile" hidden></label>
@@ -715,30 +806,35 @@ document.addEventListener('click', e => {
       break;
     }
     case 'first-habit':
-      S.habits.push({ id: uid(), name: '', unit: 'unidades', perClip: 10, jarId: S.jars[0].id, progress: 0 });
-      save(); renderAll(); switchTab('ajustes');
-      setTimeout(() => { const i = document.querySelector('[data-set="habit"][data-f="name"]'); if (i) i.focus(); }, 50);
+    case 'add-habit': {
+      if (!S.jars.length) S.jars.push(newJar(''));
+      S.habits.push({ id: uid(), name: '', unit: '', perClip: 10, jarId: S.jars[S.jars.length - 1].id, progress: 0 });
+      save(); renderAll();
+      if (act === 'first-habit') switchTab('ajustes');
+      setTimeout(() => { const all = document.querySelectorAll('[data-set="habit"][data-f="name"]'); const i = all[all.length - 1]; if (i) { i.scrollIntoView({ block: 'center' }); i.focus(); } }, 50);
       break;
-    case 'add-habit':
-      S.habits.push({ id: uid(), name: '', unit: 'unidades', perClip: 10, jarId: S.jars[0].id, progress: 0 });
-      save(); renderAll(); break;
+    }
     case 'del-habit':
       if (confirm('¿Eliminar este hábito?')) { S.habits = S.habits.filter(h => h.id !== id); save(); renderAll(); }
       break;
     case 'add-jar':
-      S.jars.push({ id: uid(), name: 'Nuevo frasco', clips: [], seen: 0, milestones: [
-        { name: 'Mini', target: 150, prize: '', redeemed: false },
-        { name: 'Mid', target: 400, prize: '', redeemed: false },
-        { name: 'Moonshot', target: 1000, prize: '', redeemed: false }] });
+      S.jars.push(newJar(''));
       save(); renderAll(); break;
     case 'del-jar':
+      if (S.jars.length === 1 && S.habits.some(h => h.jarId === id)) { toast('Tus hábitos necesitan un frasco: crea otro antes de borrar este'); break; }
       if (confirm('¿Eliminar este frasco? Sus clips se pierden.')) {
         S.jars = S.jars.filter(j => j.id !== id);
-        S.habits.forEach(h => { if (h.jarId === id) h.jarId = S.jars[0].id; });
-        S.inventory.forEach(c => { if (c.jarId === id) c.jarId = S.jars[0].id; });
+        const other = S.jars[0] ? S.jars[0].id : null;
+        S.habits.forEach(h => { if (h.jarId === id) h.jarId = other; });
+        S.inventory.forEach(c => { if (c.jarId === id) c.jarId = other; });
+        if (S.lastJarId === id) S.lastJarId = other;
         save(); renderAll();
       }
       break;
+    case 'sync-login': Sync.login(b); break;
+    case 'sync-now': Sync.setStatus('Sincronizando…', 'busy'); Sync.sync(); break;
+    case 'sync-logout': Sync.logout(); break;
+    case 'cloud': switchTab('ajustes'); setTimeout(() => { const c = $('#syncCard'); if (c) c.scrollIntoView({ block: 'center' }); }, 50); break;
     case 'export': {
       const blob = new Blob([JSON.stringify(S, null, 2)], { type: 'application/json' });
       const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
@@ -764,11 +860,13 @@ document.addEventListener('change', e => {
   const f = t.dataset.f;
   if (set === 'habit') {
     const h = S.habits.find(x => x.id === t.dataset.id);
+    if (f === 'jarId' && t.value === '__new__') { const j = newJar(h.name || ''); S.jars.push(j); h.jarId = j.id; save(); renderAll(); return; }
     h[f] = f === 'perClip' ? Math.max(1, Number(t.value) || 1) : t.value;
   } else if (set === 'prize') {
     S.prizes[t.dataset.k][f] = f === 'minutes' ? Math.max(0, Number(t.value) || 0) : t.value;
   } else if (set === 'jar') {
     jarById(t.dataset.id).name = t.value;
+    save(); renderAll(); return;
   } else if (set === 'ms') {
     const m = jarById(t.dataset.id).milestones[Number(t.dataset.m)];
     m[f] = f === 'target' ? Math.max(1, Number(t.value) || 1) : t.value;
@@ -799,4 +897,6 @@ setInterval(() => {
 window.addEventListener('resize', () => { if (mainWheel && !mainWheel.spinning) mainWheel.resize(); });
 
 renderAll();
+Sync.init();
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (mainWheel && !mainWheel.spinning) mainWheel.draw(); });

@@ -16,7 +16,10 @@
 <body>
 <header class="topbar">
   <div class="brand">Casino <span>de</span> Hábitos</div>
-  <div id="inventoryStrip" class="inv-strip" aria-label="Inventario de clips"></div>
+  <div class="row" style="gap:10px">
+    <div id="inventoryStrip" class="inv-strip" aria-label="Inventario de clips"></div>
+    <button id="cloudBtn" class="cloud" data-act="cloud" data-state="off" aria-label="Sincronización">☁</button>
+  </div>
 </header>
 
 <div id="banners"></div>
@@ -40,6 +43,8 @@
 </div>
 <div id="toast" class="toast hidden"></div>
 
+<script src="config.js"></script>
+<script src="supabase.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
