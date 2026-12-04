@@ -44,9 +44,9 @@ function defaultState() {
   ].map(j => ({
     ...j, clips: [], seen: 0,
     milestones: [
-      { name: 'Mini',     target: 25,  prize: 'Define tu premio', redeemed: false },
-      { name: 'Mid',      target: 60,  prize: 'Define tu premio', redeemed: false },
-      { name: 'Moonshot', target: 120, prize: 'Define tu premio', redeemed: false },
+      { name: 'Mini',     target: 150,  prize: 'Define tu premio', redeemed: false },
+      { name: 'Mid',      target: 400,  prize: 'Define tu premio', redeemed: false },
+      { name: 'Moonshot', target: 1000, prize: 'Define tu premio', redeemed: false },
     ],
   }));
   return {
@@ -80,6 +80,11 @@ let S;
 try {
   S = JSON.parse(localStorage.getItem(STORE_KEY)) || defaultState();
 } catch (e) { S = defaultState(); }
+// Migración: frascos que aún tienen los hitos viejos (25/60/120) pasan a 150/400/1000
+(S.jars || []).forEach(j => {
+  const t = j.milestones.map(m => m.target).join(',');
+  if (t === '25,60,120') [150, 400, 1000].forEach((v, i) => j.milestones[i].target = v);
+});
 function save() {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch (e) { /* sin almacenamiento */ }
 }
@@ -484,9 +489,11 @@ function drawJar(canvas, jar, animateFrom) {
   const cap = Math.max(...jar.milestones.map(m => m.target), 1);
   const n = jar.clips.length;
   const left = W * 0.2, right = W * 0.8, top = H * 0.16, bottom = H * 0.94;
-  const cols = 8, rows = Math.ceil(Math.max(cap, n) / cols);
+  const fill = Math.max(cap, n);
+  const cols = Math.max(6, Math.round(Math.sqrt(fill * (right - left) / (bottom - top))));
+  const rows = Math.ceil(fill / cols);
   const colW = (right - left) / cols, rowH = (bottom - top) / rows;
-  const clipLen = Math.min(colW * 1.25, rowH * 2.2, 26);
+  const clipLen = Math.min(colW * 1.9, rowH * 2.8, 26);
 
   const t0 = performance.now();
   const frame = now => {
@@ -514,7 +521,7 @@ function drawJar(canvas, jar, animateFrom) {
       const ty = bottom - (row + 0.5) * rowH + (seeded(i, 2) - 0.5) * rowH * 0.4;
       let y = ty, alpha = 1;
       if (i >= animateFrom) {
-        const delay = (i - animateFrom) * 90, dur = 650;
+        const delay = Math.min(i - animateFrom, 40) * 90, dur = 650;
         const p = Math.min(1, Math.max(0, (now - t0 - delay) / dur));
         if (p < 1) animating = true;
         const e = p < 1 ? 1 - Math.pow(1 - p, 3) : 1;
@@ -524,7 +531,7 @@ function drawJar(canvas, jar, animateFrom) {
       const ang = (seeded(i, 3) - 0.5) * 2.6;
       const color = jar.clips[i];
       ctx.save(); ctx.translate(tx, y); ctx.rotate(ang);
-      ctx.strokeStyle = COLORS[color].hex; ctx.lineWidth = 2; ctx.lineCap = 'round';
+      ctx.strokeStyle = COLORS[color].hex; ctx.lineWidth = clipLen < 12 ? 1.2 : 2; ctx.lineCap = 'round';
       if (color === 'GOLD') { ctx.shadowColor = '#ffd75a'; ctx.shadowBlur = 8; }
       const L = clipLen, w = L * 0.32;
       roundRect(ctx, -w / 2, -L / 2, w, L, w / 2); ctx.stroke();
@@ -712,9 +719,9 @@ document.addEventListener('click', e => {
       break;
     case 'add-jar':
       S.jars.push({ id: uid(), name: 'Nuevo frasco', clips: [], seen: 0, milestones: [
-        { name: 'Mini', target: 25, prize: 'Define tu premio', redeemed: false },
-        { name: 'Mid', target: 60, prize: 'Define tu premio', redeemed: false },
-        { name: 'Moonshot', target: 120, prize: 'Define tu premio', redeemed: false }] });
+        { name: 'Mini', target: 150, prize: 'Define tu premio', redeemed: false },
+        { name: 'Mid', target: 400, prize: 'Define tu premio', redeemed: false },
+        { name: 'Moonshot', target: 1000, prize: 'Define tu premio', redeemed: false }] });
       save(); renderAll(); break;
     case 'del-jar':
       if (confirm('¿Eliminar este frasco? Sus clips se pierden.')) {
