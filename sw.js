@@ -1,6 +1,6 @@
 // Casino de Hábitos: funciona sin internet. La página se pide primero a la red; si no hay, sale de la caché.
-const CACHE = 'casino-v1';
-const BASE = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'supabase.js', 'manifest.webmanifest', 'icon.svg'];
+const CACHE = 'casino-v2';
+const BASE = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'supabase.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(BASE)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
