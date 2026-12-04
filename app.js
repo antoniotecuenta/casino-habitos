@@ -749,6 +749,14 @@ function openModal(html, locked) {
   $('#modal').classList.remove('hidden');
   $('#modal').dataset.locked = locked ? '1' : '';
 }
+// Confirmación propia (window.confirm no aparece dentro de la APK)
+let pendingConfirm = null;
+function askConfirm(text, okLabel, fn) {
+  pendingConfirm = fn;
+  openModal(`<h2 style="font-size:22px">${esc(text)}</h2>
+    <div class="btns"><button class="btn danger" data-act="confirm-ok">${esc(okLabel)}</button>
+    <button class="btn ghost" data-act="close">Cancelar</button></div>`);
+}
 function closeModal() { $('#modal').classList.add('hidden'); $('#modalCard').innerHTML = ''; bonusWheel = null; }
 let toastT;
 function toast(msg) {
@@ -772,7 +780,8 @@ document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
   const act = b.dataset.act, id = b.dataset.id;
   switch (act) {
-    case 'close': closeModal(); break;
+    case 'close': pendingConfirm = null; closeModal(); break;
+    case 'confirm-ok': { const fn = pendingConfirm; pendingConfirm = null; closeModal(); if (fn) fn(); break; }
     case 'goto-ruleta': closeModal(); switchTab('ruleta'); break;
     case 'goto-habitos': closeModal(); switchTab('habitos'); break;
     case 'log': {
@@ -816,7 +825,7 @@ document.addEventListener('click', e => {
       break;
     }
     case 'del-habit':
-      if (confirm('¿Eliminar este hábito?')) { S.habits = S.habits.filter(h => h.id !== id); save(); renderAll(); }
+      askConfirm('¿Eliminar este hábito?', 'Eliminar hábito', () => { S.habits = S.habits.filter(h => h.id !== id); save(); renderAll(); });
       break;
     case 'add-jar': {
       const j = newJar(''); S.jars.push(j); save(); renderAll();
@@ -824,15 +833,15 @@ document.addEventListener('click', e => {
       break;
     }
     case 'del-jar':
-      if (S.jars.length === 1 && S.habits.some(h => h.jarId === id)) { toast('Tus hábitos necesitan un frasco: crea otro antes de borrar este'); break; }
-      if (confirm('¿Eliminar este frasco? Sus clips se pierden.')) {
+      if (S.jars.length === 1 && S.habits.some(h => h.jarId === id)) { toast('Este frasco lo usan tus hábitos: crea otro o elimina esos hábitos primero'); break; }
+      askConfirm('¿Eliminar este frasco? Sus clips se pierden.', 'Eliminar frasco', () => {
         S.jars = S.jars.filter(j => j.id !== id);
         const other = S.jars[0] ? S.jars[0].id : null;
         S.habits.forEach(h => { if (h.jarId === id) h.jarId = other; });
         S.inventory.forEach(c => { if (c.jarId === id) c.jarId = other; });
         if (S.lastJarId === id) S.lastJarId = other;
-        save(); renderAll();
-      }
+        save(); renderAll(); toast('Frasco eliminado');
+      });
       break;
     case 'sync-login': Sync.login(b); break;
     case 'sync-now': Sync.setStatus('Sincronizando…', 'busy'); Sync.sync(); break;
@@ -845,7 +854,7 @@ document.addEventListener('click', e => {
       break;
     }
     case 'reset':
-      if (confirm('¿Borrar todos tus datos y empezar de cero?')) { S = defaultState(); stake = { color: null, n: 0 }; save(); renderAll(); }
+      askConfirm('¿Borrar todos tus datos y empezar de cero?', 'Borrar todo', () => { S = defaultState(); stake = { color: null, n: 0 }; save(); renderAll(); });
       break;
   }
 });
