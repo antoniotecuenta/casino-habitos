@@ -658,7 +658,7 @@ function renderFrascos() {
     <p class="sub">Cada clip que apuestas cae en el frasco del hábito que lo generó. Al llegar a una línea, canjeas ese premio.</p>
     ${S.jars.length ? '' : '<div class="empty">Aún no tienes frascos. Se crean desde Ajustes o al crear tu primer hábito.</div>'}
     ${S.jars.map(j => `<div class="card jar-card">
-      <div class="row"><div class="habit-name grow">${esc(j.name)}</div><div class="habit-meta">${j.clips.length} clips</div></div>
+      <div class="row"><div class="habit-name grow">${esc(j.name || 'Frasco sin nombre')}</div><div class="habit-meta">${j.clips.length} clips</div></div>
       <canvas data-jar="${j.id}"></canvas>
       ${j.milestones.map((m, mi) => `<div class="ms ${m.redeemed ? 'done' : ''}">
         <span><b>${esc(m.name)}</b> · ${esc(msPrize(m))}</span>
@@ -693,6 +693,7 @@ function renderAjustes() {
       </div>
       <label class="lbl">Frasco</label>
       <select class="input" data-set="habit" data-id="${h.id}" data-f="jarId">${S.jars.map(j => `<option value="${j.id}" ${j.id === h.jarId ? 'selected' : ''}>${esc(j.name || 'Frasco sin nombre')}</option>`).join('')}<option value="__new__">+ Crear frasco nuevo</option></select>
+      ${jarById(h.jarId) ? `<label class="lbl">Nombre del frasco</label><input class="input" data-set="jar" data-id="${jarById(h.jarId).id}" data-f="name" placeholder="Ej.: Escritura" value="${esc(jarById(h.jarId).name)}">` : ''}
       <button class="btn small danger" style="margin-top:10px" data-act="del-habit" data-id="${h.id}">Eliminar hábito</button>
     </div>`).join('')}
     <button class="btn" style="width:100%" data-act="add-habit">+ Agregar hábito</button>
@@ -817,9 +818,11 @@ document.addEventListener('click', e => {
     case 'del-habit':
       if (confirm('¿Eliminar este hábito?')) { S.habits = S.habits.filter(h => h.id !== id); save(); renderAll(); }
       break;
-    case 'add-jar':
-      S.jars.push(newJar(''));
-      save(); renderAll(); break;
+    case 'add-jar': {
+      const j = newJar(''); S.jars.push(j); save(); renderAll();
+      setTimeout(() => { const all = document.querySelectorAll(`#tab-ajustes [data-set="jar"][data-id="${j.id}"]`); const i = all[all.length - 1]; if (i) { i.scrollIntoView({ block: 'center' }); i.focus(); } }, 50);
+      break;
+    }
     case 'del-jar':
       if (S.jars.length === 1 && S.habits.some(h => h.jarId === id)) { toast('Tus hábitos necesitan un frasco: crea otro antes de borrar este'); break; }
       if (confirm('¿Eliminar este frasco? Sus clips se pierden.')) {
@@ -860,7 +863,11 @@ document.addEventListener('change', e => {
   const f = t.dataset.f;
   if (set === 'habit') {
     const h = S.habits.find(x => x.id === t.dataset.id);
-    if (f === 'jarId' && t.value === '__new__') { const j = newJar(h.name || ''); S.jars.push(j); h.jarId = j.id; save(); renderAll(); return; }
+    if (f === 'jarId' && t.value === '__new__') {
+      const j = newJar(''); S.jars.push(j); h.jarId = j.id; save(); renderAll();
+      setTimeout(() => { const i = document.querySelector(`#tab-ajustes [data-set="jar"][data-id="${j.id}"]`); if (i) { i.scrollIntoView({ block: 'center' }); i.focus(); } }, 50);
+      return;
+    }
     h[f] = f === 'perClip' ? Math.max(1, Number(t.value) || 1) : t.value;
   } else if (set === 'prize') {
     S.prizes[t.dataset.k][f] = f === 'minutes' ? Math.max(0, Number(t.value) || 0) : t.value;
