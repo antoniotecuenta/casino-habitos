@@ -38,8 +38,19 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 function emptyPrizes() {
   return Object.fromEntries(['T1', 'T2', 'T3', 'J1', 'J2', 'J3'].map(k => [k, { text: '', minutes: 0 }]));
 }
+const PKEYS = ['T1', 'T2', 'T3', 'J1', 'J2', 'J3'];
+const BANK_HINT = { T1: 'Ej.: 5 minutos de redes', T2: 'Ej.: un episodio de serie', T3: 'Ej.: una película completa',
+  J1: 'Ej.: un postre especial', J2: 'Ej.: pedir la cena', J3: 'Ej.: un libro que quieras' };
 const prizeName = k => k.startsWith('J') ? `Jackpot nivel ${k[1]}` : `Tier ${k[1]}`;
-const prizeText = k => (S.prizes[k] && S.prizes[k].text.trim()) || `Premio ${prizeName(k)} (defínelo en Ajustes)`;
+const emptyBank = () => Object.fromEntries(PKEYS.map(k => [k, []]));
+const bankItems = k => ((S.bank && S.bank[k]) || []).filter(p => (p.text || '').trim());
+// Saca un premio al azar del banco de ese nivel (distinto de `avoid` si se puede)
+function drawPrize(k, avoid) {
+  const items = bankItems(k);
+  if (!items.length) return { id: null, text: `Agrega premios al banco de ${prizeName(k)} en Ajustes`, minutes: 0 };
+  const pool = items.length > 1 && avoid ? items.filter(p => p.id !== avoid) : items;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
 const msPrize = m => (m.prize || '').trim() || 'Sin premio definido';
 function newJar(name = '') {
   return { id: uid(), name, clips: [], seen: 0, milestones: [
@@ -53,7 +64,7 @@ function defaultState() {
     habits: [],
     jars: [],
     inventory: [],
-    prizes: emptyPrizes(),
+    bank: emptyBank(),
     // Proporciones tomadas de la ruleta "Hábitos" de wheelofnames (50 casillas)
     wheel: { T1: 16, T2: 14, T3: 11, BONUS: 8, JACKPOT: 1 },
     goldPct: 2,
@@ -78,6 +89,7 @@ function migrate() {
   if (t === '25,60,120') [150, 400, 1000].forEach((v, i) => j.milestones[i].target = v);
 });
 (function migrateExamples() {
+  S.prizes = S.prizes || {};
   const oldPrize = /^(\d+ minutos de redes|Jackpot nivel \d: .*)$/;
   Object.keys(S.prizes || {}).forEach(k => { if (oldPrize.test(S.prizes[k].text)) S.prizes[k] = { text: '', minutes: 0 }; });
   (S.jars || []).forEach(j => j.milestones.forEach(m => { if (m.prize === 'Define tu premio') m.prize = ''; }));
@@ -89,7 +101,15 @@ function migrate() {
     j.milestones.every(m => !m.prize && !m.redeemed)));
 })();
 }
-migrate();
+function migrateBank() {
+  if (!S.bank) {
+    S.bank = emptyBank();
+    PKEYS.forEach(k => { const p = S.prizes && S.prizes[k]; if (p && (p.text || '').trim()) S.bank[k].push({ id: uid(), text: p.text, minutes: p.minutes || 0 }); });
+  }
+  PKEYS.forEach(k => { if (!Array.isArray(S.bank[k])) S.bank[k] = []; });
+  delete S.prizes;
+}
+migrate(); migrateBank();
 // save(): guarda y marca cambio (se sincroniza). saveLocal(): solo guarda en este navegador.
 function saveLocal() {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch (e) { /* sin almacenamiento */ }
@@ -153,7 +173,7 @@ const Sync = {
       if (r.error) throw r.error;
       const remote = r.data && r.data.data, rTime = (r.data && Number(r.data.actualizado)) || 0, lTime = S.updatedAt || 0;
       if (remote && rTime > lTime) {
-        S = remote; migrate(); saveLocal(); stake = { color: null, n: 0 }; renderAll();
+        S = remote; migrate(); migrateBank(); saveLocal(); stake = { color: null, n: 0 }; renderAll();
       } else if (!remote || lTime > rTime) {
         const { error } = await this.sb.from('casino').upsert({ user_id: this.uid, data: S, actualizado: lTime || Date.now(), updated_at: new Date().toISOString() });
         if (error) throw error;
@@ -416,6 +436,16 @@ async function spinMain() {
   resolveMain(seq[i], level, usedColor, spent.length);
 }
 
+let curPrize = null;
+function prizeBoxHTML() {
+  const { key, prize, rerolled, bonus, started } = curPrize;
+  const canReroll = !rerolled && !started && bankItems(key).length > 1;
+  return `<div class="prize-text">${esc(prize.text)}</div>
+    <div class="btns" style="margin-top:0">
+      ${prize.minutes > 0 && !started ? `<button class="btn ${bonus ? '' : 'gold'}" data-act="start-prize">Empezar mis ${prize.minutes} min</button>` : ''}
+      ${canReroll ? '<button class="btn ghost" data-act="reroll-prize">Cambiar premio (solo una vez)</button>' : ''}
+    </div>`;
+}
 function resolveMain(landed, level, color, nClips) {
   let tierKey, title, lockedMsg = '', bonus = false, big = false;
   if (landed === 'JACKPOT') {
@@ -429,8 +459,9 @@ function resolveMain(landed, level, color, nClips) {
     if (t > level) lockedMsg = `🔒 Cayó en Tier ${t}, pero giraste con nivel ${level}. Cobras Tier ${paid}.`;
     big = paid === 3;
   }
-  const prize = { text: prizeText(tierKey), minutes: S.prizes[tierKey].minutes };
-  S.history.unshift({ at: Date.now(), landed, level, paid: tierKey });
+  const prize = drawPrize(tierKey);
+  curPrize = { key: tierKey, prize, rerolled: false, bonus };
+  S.history.unshift({ at: Date.now(), landed, level, paid: tierKey, text: prize.text });
   S.history = S.history.slice(0, 30);
   save();
   fanfare(big || bonus);
@@ -438,10 +469,9 @@ function resolveMain(landed, level, color, nClips) {
     <p class="sub" style="margin:0">La ruleta cayó en <b>${esc(SEG[landed].label)}</b></p>
     <div class="big">${esc(title)}</div>
     ${lockedMsg ? `<p class="locked">${lockedMsg}</p>` : ''}
-    <div class="prize-text">${esc(prize.text)}</div>
+    <div id="prizeBox">${prizeBoxHTML()}</div>
     ${bonus ? '<p>Cobras el premio máximo de tu nivel y abres la ruleta bonus.</p>' : ''}
     <div class="btns">
-      ${prize.minutes > 0 ? `<button class="btn ${bonus ? '' : 'gold'}" data-act="start-prize" data-key="${tierKey}">Empezar mis ${prize.minutes} min</button>` : ''}
       ${bonus ? '<button class="btn gold" data-act="open-bonus">Girar ruleta bonus</button>' : '<button class="btn ghost" data-act="close">Cerrar</button>'}
     </div>`);
   renderRuleta();
@@ -564,7 +594,7 @@ function renderRuleta() {
     <button class="btn gold" id="spinBtn" style="width:100%" data-act="spin" ${level ? '' : 'disabled'}>
       ${level ? `Girar con nivel ${level}` : (S.inventory.length ? 'Toca un color para apostar' : 'Necesitas clips: haz un hábito')}</button>
     <h3>Últimos giros</h3>
-    <div class="hist">${S.history.length ? S.history.slice(0, 8).map(h => `<div>${new Date(h.at).toLocaleString('es-EC', { dateStyle: 'short', timeStyle: 'short' })} · nivel ${h.level} · cayó ${esc(SEG[h.landed].label)} → ${esc(prizeText(h.paid))}</div>`).join('') : '<div>Aún no has girado.</div>'}</div>`;
+    <div class="hist">${S.history.length ? S.history.slice(0, 8).map(h => `<div>${new Date(h.at).toLocaleString('es-EC', { dateStyle: 'short', timeStyle: 'short' })} · nivel ${h.level} · cayó ${esc(SEG[h.landed].label)} → ${esc(h.text || prizeName(h.paid))}</div>`).join('') : '<div>Aún no has girado.</div>'}</div>`;
   mainWheel = new Wheel($('#mainCanvas'), seq.map(k => SEG[k]), { rot: S.rot || 0, font: 0.03 });
 }
 
@@ -698,13 +728,18 @@ function renderAjustes() {
     </div>`).join('')}
     <button class="btn" style="width:100%" data-act="add-habit">+ Agregar hábito</button>
 
-    <h3>Premios de la ruleta</h3>
-    <div class="card">
-      ${['T1', 'T2', 'T3', 'J1', 'J2', 'J3'].map(k => `
-        <label class="lbl">${k.startsWith('J') ? 'Jackpot nivel ' + k[1] : 'Tier ' + k[1]} · texto y minutos (0 = sin cronómetro)</label>
-        <div class="set-row"><input class="input" data-set="prize" data-k="${k}" data-f="text" placeholder="Ej.: 5 minutos de redes" value="${esc(S.prizes[k].text)}">
-        <input class="input num" type="number" min="0" data-set="prize" data-k="${k}" data-f="minutes" value="${S.prizes[k].minutes}"></div>`).join('')}
-    </div>
+    <h3>Banco de premios</h3>
+    <p class="note">Al ganar, sale un premio al azar del banco de ese nivel. Minutos = cronómetro del premio (0 = sin cronómetro).</p>
+    ${PKEYS.map(k => `<div class="card">
+      <div class="habit-name" style="margin-bottom:6px">${prizeName(k)}</div>
+      ${S.bank[k].length ? '<div class="bank-row" style="margin-bottom:2px"><span class="note" style="margin:0">Premio</span><span class="note" style="margin:0">Min</span><span></span></div>' : ''}
+      ${S.bank[k].length ? S.bank[k].map(p => `<div class="bank-row">
+        <input class="input" data-set="bank" data-k="${k}" data-id="${p.id}" data-f="text" placeholder="${BANK_HINT[k]}" value="${esc(p.text)}">
+        <input class="input num" type="number" min="0" data-set="bank" data-k="${k}" data-id="${p.id}" data-f="minutes" value="${p.minutes}" aria-label="Minutos">
+        <button class="btn small ghost" data-act="del-bank" data-k="${k}" data-id="${p.id}" aria-label="Quitar premio">✕</button>
+      </div>`).join('') : '<p class="note" style="margin-top:0">Sin premios todavía.</p>'}
+      <button class="btn small" style="margin-top:6px" data-act="add-bank" data-k="${k}">+ Agregar premio</button>
+    </div>`).join('')}
 
     <h3>Frascos e hitos</h3>
     ${S.jars.map(j => `<div class="card">
@@ -799,11 +834,30 @@ document.addEventListener('click', e => {
     case 'open-bonus': openBonus(); break;
     case 'spin-bonus': spinBonus(); break;
     case 'start-prize': {
-      const p = S.prizes[b.dataset.key];
-      S.prizeTimer = { label: prizeText(b.dataset.key), endsAt: Date.now() + p.minutes * 60000 };
+      if (!curPrize) break;
+      const p = curPrize.prize;
+      S.prizeTimer = { label: p.text, endsAt: Date.now() + p.minutes * 60000 };
+      curPrize.started = true;
       save(); renderBanners(); toast(`Cronómetro de ${p.minutes} min en marcha`);
-      b.remove();
       if (!$('#modalCard [data-act="open-bonus"]')) closeModal();
+      else $('#prizeBox').innerHTML = prizeBoxHTML();
+      break;
+    }
+    case 'reroll-prize': {
+      if (!curPrize || curPrize.rerolled) break;
+      curPrize.prize = drawPrize(curPrize.key, curPrize.prize.id);
+      curPrize.rerolled = true;
+      if (S.history[0]) { S.history[0].text = curPrize.prize.text; save(); }
+      $('#prizeBox').innerHTML = prizeBoxHTML(); tick(900, 0.08); renderRuleta();
+      break;
+    }
+    case 'add-bank': {
+      S.bank[b.dataset.k].push({ id: uid(), text: '', minutes: 0 }); save(); renderAjustes();
+      setTimeout(() => { const all = document.querySelectorAll(`[data-set="bank"][data-k="${b.dataset.k}"][data-f="text"]`); const i = all[all.length - 1]; if (i) i.focus(); }, 50);
+      break;
+    }
+    case 'del-bank': {
+      S.bank[b.dataset.k] = S.bank[b.dataset.k].filter(p => p.id !== id); save(); renderAjustes();
       break;
     }
     case 'stop-prize': S.prizeTimer = null; save(); renderBanners(); break;
@@ -878,8 +932,10 @@ document.addEventListener('change', e => {
       return;
     }
     h[f] = f === 'perClip' ? Math.max(1, Number(t.value) || 1) : t.value;
-  } else if (set === 'prize') {
-    S.prizes[t.dataset.k][f] = f === 'minutes' ? Math.max(0, Number(t.value) || 0) : t.value;
+  } else if (set === 'bank') {
+    const p = S.bank[t.dataset.k].find(x => x.id === t.dataset.id);
+    if (p) p[f] = f === 'minutes' ? Math.max(0, Number(t.value) || 0) : t.value;
+    save(); return;
   } else if (set === 'jar') {
     jarById(t.dataset.id).name = t.value;
     save(); renderAll(); return;
