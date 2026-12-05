@@ -107,7 +107,23 @@ function migrate() {
     j.milestones.every(m => !m.prize && !m.redeemed)));
 })();
 }
-function migrateWallet() { if (!Array.isArray(S.wallet)) S.wallet = []; }
+// Una sola vez: los premios ganados antes de que existiera la pestaña Premios se recuperan
+// del historial de giros, como pendientes y con su caducidad normal.
+function migrateWallet() {
+  if (!Array.isArray(S.wallet)) S.wallet = [];
+  if (S.walletImported) return;
+  S.walletImported = true;
+  const now = Date.now();
+  (S.history || []).forEach(h => {
+    if (!h.text || !h.paid || /^Agrega premios/.test(h.text)) return;
+    if (S.wallet.some(w => Math.abs(w.wonAt - h.at) < 5000)) return;
+    const exp = expiryFor(h.paid, h.at);
+    if (exp && exp <= now) return; // ya habría vencido
+    const mins = /\bmin(uto|utos|s)?\b/i.test(h.text) ? (Number((h.text.match(/^(\d+)/) || [])[1]) || 0) : 0;
+    S.wallet.push({ id: uid(), key: h.paid, text: h.text, mins, wonAt: h.at, expiresAt: exp, status: 'pending', recovered: true });
+  });
+  S.wallet.sort((x, y) => y.wonAt - x.wonAt);
+}
 function migrateBank() {
   if (!S.bank) {
     S.bank = emptyBank();
@@ -846,7 +862,7 @@ function renderPremios() {
     ${pend.length ? pend.map(w => `<div class="card wallet">
       <div class="row"><span class="tag t-${w.key}">${esc(walletTag(w.key))}</span><span class="note grow" style="margin:0;text-align:right">${esc(expiryText(w))}</span></div>
       <div class="habit-name" style="margin:8px 0 2px">${esc(w.text)}</div>
-      <div class="habit-meta">Ganado ${d(w.wonAt)}</div>
+      <div class="habit-meta">Ganado ${d(w.wonAt)}${w.recovered ? ' · recuperado de tus giros anteriores' : ''}</div>
       <button class="btn gold" style="width:100%;margin-top:10px" data-act="use-prize" data-id="${w.id}">${w.mins > 0 ? `Usar · cronómetro de ${w.mins} min` : 'Usar'}</button>
     </div>`).join('') : '<div class="empty">No tienes premios pendientes. ¡A girar!</div>'}
     <h3>Historial</h3>
