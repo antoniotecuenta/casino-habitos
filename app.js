@@ -797,8 +797,9 @@ function renderAjustes() {
         <div><label class="lbl">Por clip</label><input class="input num" type="number" min="1" data-set="habit" data-id="${h.id}" data-f="perClip" value="${h.perClip}"></div>
       </div>
       <label class="lbl">Frasco</label>
-      <select class="input" data-set="habit" data-id="${h.id}" data-f="jarId">${S.jars.map(j => `<option value="${j.id}" ${j.id === h.jarId ? 'selected' : ''}>${esc(j.name || 'Frasco sin nombre')}</option>`).join('')}<option value="__new__">+ Crear frasco nuevo</option></select>
-      ${jarById(h.jarId) ? `<label class="lbl">Nombre del frasco</label><input class="input" data-set="jar" data-id="${jarById(h.jarId).id}" data-f="name" placeholder="Ej.: Escritura" value="${esc(jarById(h.jarId).name)}">` : ''}
+      <select class="input" data-set="habit" data-id="${h.id}" data-f="jarId">${jarById(h.jarId) && S.jars.some(j => j.id === h.jarId) ? '' : '<option value="" disabled selected>Elige un frasco</option>'}${S.jars.map(j => `<option value="${j.id}" ${j.id === h.jarId ? 'selected' : ''}>${esc(j.name || 'Frasco sin nombre')}</option>`).join('')}<option value="__new__">+ Crear frasco nuevo</option></select>
+      ${(() => { const o = S.habits.filter(x => x.id !== h.id && x.jarId === h.jarId).map(x => x.name || 'otro hábito');
+        return o.length ? `<p class="note" style="margin:4px 0 0">Comparte este frasco con: ${esc(o.join(', '))}</p>` : ''; })()}
       <button class="btn small danger" style="margin-top:10px" data-act="del-habit" data-id="${h.id}">Eliminar hábito</button>
     </div>`).join('')}
     <button class="btn" style="width:100%" data-act="add-habit">+ Agregar hábito</button>
@@ -819,6 +820,7 @@ function renderAjustes() {
     <h3>Frascos e hitos</h3>
     ${S.jars.map(j => `<div class="card">
       <label class="lbl">Nombre del frasco</label><input class="input" data-set="jar" data-id="${j.id}" data-f="name" placeholder="Ej.: Escritura" value="${esc(j.name)}">
+      <p class="note" style="margin:4px 0 0">${(() => { const hs = S.habits.filter(h => h.jarId === j.id).map(h => h.name || 'hábito sin nombre'); return hs.length ? 'Lo llenan: ' + esc(hs.join(', ')) : 'Ningún hábito lo usa todavía.'; })()}</p>
       ${j.milestones.map((m, mi) => `<label class="lbl">${esc(m.name)}: premio y clips necesarios</label>
         <div class="set-row"><input class="input" data-set="ms" data-id="${j.id}" data-m="${mi}" data-f="prize" placeholder="Ej.: una cena fuera" value="${esc(m.prize)}">
         <input class="input num" type="number" min="1" data-set="ms" data-id="${j.id}" data-m="${mi}" data-f="target" value="${m.target}"></div>`).join('')}
@@ -901,6 +903,16 @@ function fixClipsHTML() {
     ${jars.length ? jars.map(j => `<div class="ms"><span>${esc(j.name || 'Frasco sin nombre')} · ${j.clips.length}</span>
       <button class="btn small danger" data-act="fix-jar" data-id="${j.id}">Quitar el último</button></div>`).join('') : '<p class="note">Tus frascos están vacíos.</p>'}
     <div class="btns"><button class="btn gold" data-act="close">Listo</button></div>`;
+}
+
+// Pedir el nombre de un frasco nuevo (y asignarlo a un hábito, si viene de uno)
+function askJarName(habitId) {
+  openModal(`<h2 style="font-size:22px">Nuevo frasco</h2>
+    <p class="sub">${habitId ? 'Se asignará a este hábito. Para que dos hábitos compartan frasco, elige uno que ya exista en la lista.' : 'Luego asígnalo a tus hábitos desde la lista "Frasco".'}</p>
+    <input class="input" id="newJarName" placeholder="Ej.: Escritura" maxlength="40">
+    <div class="btns"><button class="btn gold" data-act="create-jar" data-habit="${habitId || ''}">Crear frasco</button>
+    <button class="btn ghost" data-act="close">Cancelar</button></div>`);
+  setTimeout(() => { const i = $('#newJarName'); if (i) i.focus(); }, 50);
 }
 
 // Confirmación propia (window.confirm no aparece dentro de la APK)
@@ -1006,8 +1018,10 @@ document.addEventListener('click', e => {
     }
     case 'first-habit':
     case 'add-habit': {
-      if (!S.jars.length) S.jars.push(newJar(''));
-      S.habits.push({ id: uid(), name: '', unit: '', perClip: 10, jarId: S.jars[S.jars.length - 1].id, progress: 0 });
+      const firstJar = S.jars[0];
+      const nh = { id: uid(), name: '', unit: '', perClip: 10, jarId: firstJar ? firstJar.id : null, progress: 0 };
+      S.habits.push(nh);
+      if (!firstJar) setTimeout(() => askJarName(nh.id), 80);
       save(); renderAll();
       if (act === 'first-habit') switchTab('ajustes');
       setTimeout(() => { const all = document.querySelectorAll('[data-set="habit"][data-f="name"]'); const i = all[all.length - 1]; if (i) { i.scrollIntoView({ block: 'center' }); i.focus(); } }, 50);
@@ -1016,9 +1030,13 @@ document.addEventListener('click', e => {
     case 'del-habit':
       askConfirm('¿Eliminar este hábito?', 'Eliminar hábito', () => { S.habits = S.habits.filter(h => h.id !== id); save(); renderAll(); });
       break;
-    case 'add-jar': {
-      const j = newJar(''); S.jars.push(j); save(); renderAll();
-      setTimeout(() => { const all = document.querySelectorAll(`#tab-ajustes [data-set="jar"][data-id="${j.id}"]`); const i = all[all.length - 1]; if (i) { i.scrollIntoView({ block: 'center' }); i.focus(); } }, 50);
+    case 'add-jar': askJarName(null); break;
+    case 'create-jar': {
+      const name = ($('#newJarName').value || '').trim();
+      if (!name) { toast('Ponle un nombre al frasco'); break; }
+      const j = newJar(name); S.jars.push(j);
+      const h = S.habits.find(x => x.id === b.dataset.habit); if (h) h.jarId = j.id;
+      save(); closeModal(); renderAll(); toast(`Frasco "${name}" creado`);
       break;
     }
     case 'del-jar':
@@ -1048,6 +1066,22 @@ document.addEventListener('click', e => {
   }
 });
 
+// Re-dibuja Ajustes sin perder el campo donde está escribiendo la persona
+function renderAjustesKeepFocus() {
+  setTimeout(() => {
+    const a = document.activeElement, sel = a && a.dataset && a.dataset.set
+      ? `[data-set="${a.dataset.set}"]${a.dataset.id ? `[data-id="${a.dataset.id}"]` : ''}${a.dataset.k ? `[data-k="${a.dataset.k}"]` : ''}${a.dataset.m ? `[data-m="${a.dataset.m}"]` : ''}${a.dataset.f ? `[data-f="${a.dataset.f}"]` : ''}` : null;
+    const y = window.scrollY;
+    renderAjustes();
+    window.scrollTo(0, y);
+    if (sel) { const n = document.querySelector('#tab-ajustes ' + sel); if (n) n.focus({ preventScroll: true }); }
+  }, 0);
+}
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.id === 'newJarName') { const btn = $('[data-act="create-jar"]'); if (btn) btn.click(); }
+});
+
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.id === 'importFile' && t.files[0]) {
@@ -1062,8 +1096,8 @@ document.addEventListener('change', e => {
   if (set === 'habit') {
     const h = S.habits.find(x => x.id === t.dataset.id);
     if (f === 'jarId' && t.value === '__new__') {
-      const j = newJar(''); S.jars.push(j); h.jarId = j.id; save(); renderAll();
-      setTimeout(() => { const i = document.querySelector(`#tab-ajustes [data-set="jar"][data-id="${j.id}"]`); if (i) { i.scrollIntoView({ block: 'center' }); i.focus(); } }, 50);
+      t.value = h.jarId || '';
+      askJarName(h.id);
       return;
     }
     h[f] = f === 'perClip' ? Math.max(1, Number(t.value) || 1) : t.value;
@@ -1073,7 +1107,7 @@ document.addEventListener('change', e => {
     save(); return;
   } else if (set === 'jar') {
     jarById(t.dataset.id).name = t.value;
-    save(); renderAll(); return;
+    save(); renderInventory(); renderHabitos(); renderFrascos(); renderAjustesKeepFocus(); return;
   } else if (set === 'ms') {
     const m = jarById(t.dataset.id).milestones[Number(t.dataset.m)];
     m[f] = f === 'target' ? Math.max(1, Number(t.value) || 1) : t.value;
@@ -1085,7 +1119,7 @@ document.addEventListener('change', e => {
   }
   save();
   renderInventory(); renderHabitos(); renderRuleta(); renderFrascos();
-  if (set === 'wheel') renderAjustes();
+  if (set === 'wheel' || set === 'habit') renderAjustesKeepFocus();
 });
 
 // Pulso de cada segundo: cronómetros
