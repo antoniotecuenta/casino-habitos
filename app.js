@@ -45,10 +45,10 @@ const prizeName = k => k.startsWith('J') ? `Jackpot nivel ${k[1]}` : `Tier ${k[1
 const emptyBank = () => Object.fromEntries(PKEYS.map(k => [k, []]));
 const bankItems = k => ((S.bank && S.bank[k]) || []).filter(p => (p.text || '').trim());
 // Premio = cantidad + texto ("2" + "Coca-Colas", "15" + "minutos de redes").
-// Si el texto habla de minutos, la cantidad se usa como cronómetro.
+
 const qtyOf = p => Number(p.qty ?? p.minutes ?? 1) || 0;
 const prizeLabel = p => { const q = qtyOf(p), t = (p.text || '').trim(); return q > 0 && !/^\d/.test(t) ? `${q} ${t}` : t; };
-const timerMinutes = p => /\bmin(uto|utos|s)?\b/i.test(p.text || '') ? qtyOf(p) : 0;
+const timerMinutes = () => 0; // sin cronómetros: los premios solo se marcan como usados
 // Saca un premio al azar del banco de ese nivel (distinto de `avoid` si se puede)
 function drawPrize(k, avoid) {
   const items = bankItems(k);
@@ -491,8 +491,7 @@ function useWallet(id) {
   const w = (S.wallet || []).find(x => x.id === id);
   if (!w || w.status !== 'pending') return null;
   w.status = 'used'; w.usedAt = Date.now();
-  if (w.mins > 0) { S.prizeTimer = { label: w.text, endsAt: Date.now() + w.mins * 60000 }; toast(`Cronómetro de ${w.mins} min en marcha`); }
-  else toast('¡Disfrútalo!');
+  toast('¡Disfrútalo!');
   save(); renderBanners(); renderPremios(); renderTabBadge();
   return w;
 }
@@ -513,7 +512,7 @@ function prizeBoxHTML() {
   const mins = timerMinutes(prize);
   return `<div class="prize-text">${esc(prizeLabel(prize))}</div>
     <div class="btns" style="margin-top:0">
-      ${w && !used ? `<button class="btn ${bonus ? '' : 'gold'}" data-act="use-now">${mins > 0 ? `Usar ahora · cronómetro de ${mins} min` : 'Usar ahora'}</button>` : ''}
+      ${w && !used ? `<button class="btn ${bonus ? '' : 'gold'}" data-act="use-now">Usar ahora</button>` : ''}
       ${used ? '<p class="note" style="margin:0">Usado ✓</p>' : ''}
       ${canReroll ? '<button class="btn ghost" data-act="reroll-prize">Cambiar premio (solo una vez)</button>' : ''}
       ${w && !used ? `<p class="note" style="margin:0">Si no lo usas ahora, queda guardado en Premios (${expiryText(w)}).</p>` : ''}
@@ -805,7 +804,7 @@ function renderAjustes() {
     <button class="btn" style="width:100%" data-act="add-habit">+ Agregar hábito</button>
 
     <h3>Banco de premios</h3>
-    <p class="note">Al ganar, sale un premio al azar del banco de ese nivel. Escribe la cantidad y el premio: "2" + "Coca-Colas", "15" + "minutos de redes". Si el premio dice minutos, la app te ofrece un cronómetro.</p>
+    <p class="note">Al ganar, sale un premio al azar del banco de ese nivel. Escribe la cantidad y el premio: "2" + "Coca-Colas", "15" + "minutos de redes".</p>
     ${PKEYS.map(k => `<div class="card">
       <div class="habit-name" style="margin-bottom:6px">${prizeName(k)}</div>
       ${S.bank[k].length ? '<div class="bank-row" style="margin-bottom:2px"><span class="note" style="margin:0">Cant.</span><span class="note" style="margin:0">Premio</span><span></span></div>' : ''}
@@ -863,7 +862,7 @@ function renderPremios() {
       <div class="row"><span class="tag t-${w.key}">${esc(walletTag(w.key))}</span><span class="note grow" style="margin:0;text-align:right">${esc(expiryText(w))}</span></div>
       <div class="habit-name" style="margin:8px 0 2px">${esc(w.text)}</div>
       <div class="habit-meta">Ganado ${d(w.wonAt)}${w.recovered ? ' · recuperado de tus giros anteriores' : ''}</div>
-      <button class="btn gold" style="width:100%;margin-top:10px" data-act="use-prize" data-id="${w.id}">${w.mins > 0 ? `Usar · cronómetro de ${w.mins} min` : 'Usar'}</button>
+      <button class="btn gold" style="width:100%;margin-top:10px" data-act="use-prize" data-id="${w.id}">Usar</button>
     </div>`).join('') : '<div class="empty">No tienes premios pendientes. ¡A girar!</div>'}
     <h3>Historial</h3>
     <div class="hist">${done.length ? done.map(w => `<div><span class="st st-${w.status}">${w.status === 'used' ? 'usado' : 'vencido'}</span> ${esc(w.text)} · <span>${esc(walletTag(w.key))}</span> · ${d(w.usedAt || w.expiresAt || w.wonAt)}</div>`).join('') : '<div>Todavía no hay premios usados ni vencidos.</div>'}</div>`;
