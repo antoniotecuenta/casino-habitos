@@ -70,6 +70,7 @@ function defaultState() {
     jars: [],
     inventory: [],
     bank: emptyBank(),
+    wallet: [],
     // Proporciones tomadas de la ruleta "Hábitos" de wheelofnames (50 casillas)
     wheel: { T1: 16, T2: 14, T3: 11, BONUS: 8, JACKPOT: 1 },
     goldPct: 2,
@@ -106,6 +107,7 @@ function migrate() {
     j.milestones.every(m => !m.prize && !m.redeemed)));
 })();
 }
+function migrateWallet() { if (!Array.isArray(S.wallet)) S.wallet = []; }
 function migrateBank() {
   if (!S.bank) {
     S.bank = emptyBank();
@@ -117,7 +119,7 @@ function migrateBank() {
   });
   delete S.prizes;
 }
-migrate(); migrateBank();
+migrate(); migrateBank(); migrateWallet();
 // save(): guarda y marca cambio (se sincroniza). saveLocal(): solo guarda en este navegador.
 function saveLocal() {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch (e) { /* sin almacenamiento */ }
@@ -181,7 +183,7 @@ const Sync = {
       if (r.error) throw r.error;
       const remote = r.data && r.data.data, rTime = (r.data && Number(r.data.actualizado)) || 0, lTime = S.updatedAt || 0;
       if (remote && rTime > lTime) {
-        S = remote; migrate(); migrateBank(); saveLocal(); stake = { color: null, n: 0 }; renderAll();
+        S = remote; migrate(); migrateBank(); migrateWallet(); saveLocal(); stake = { color: null, n: 0 }; renderAll();
       } else if (!remote || lTime > rTime) {
         const { error } = await this.sb.from('casino').upsert({ user_id: this.uid, data: S, actualizado: lTime || Date.now(), updated_at: new Date().toISOString() });
         if (error) throw error;
@@ -444,15 +446,61 @@ async function spinMain() {
   resolveMain(seq[i], level, usedColor, spent.length);
 }
 
+// ---------- Premios ganados (pestaña Premios) ----------
+// Caducidad: Tier 1 vence a la medianoche; Tier 2 y 3 a los 7 días; jackpots e hitos no vencen.
+function expiryFor(key, t = Date.now()) {
+  if (key === 'T1') { const d = new Date(t); d.setHours(24, 0, 0, 0); return d.getTime(); }
+  if (key === 'T2' || key === 'T3') return t + 7 * 86400000;
+  return null;
+}
+const walletTag = k => k === 'MS' ? 'Hito' : prizeName(k);
+function addToWallet(key, text, mins) {
+  if (!Array.isArray(S.wallet)) S.wallet = [];
+  const now = Date.now();
+  const w = { id: uid(), key, text, mins: mins || 0, wonAt: now, expiresAt: expiryFor(key, now), status: 'pending' };
+  S.wallet.unshift(w);
+  return w;
+}
+function expireWallet() {
+  let changed = false;
+  (S.wallet || []).forEach(w => { if (w.status === 'pending' && w.expiresAt && w.expiresAt <= Date.now()) { w.status = 'expired'; changed = true; } });
+  // guarda todos los pendientes y solo los últimos 60 del historial
+  if (S.wallet) {
+    const pend = S.wallet.filter(w => w.status === 'pending'), rest = S.wallet.filter(w => w.status !== 'pending');
+    if (rest.length > 60) { S.wallet = [...pend, ...rest.slice(0, 60)]; changed = true; }
+  }
+  return changed;
+}
+function useWallet(id) {
+  const w = (S.wallet || []).find(x => x.id === id);
+  if (!w || w.status !== 'pending') return null;
+  w.status = 'used'; w.usedAt = Date.now();
+  if (w.mins > 0) { S.prizeTimer = { label: w.text, endsAt: Date.now() + w.mins * 60000 }; toast(`Cronómetro de ${w.mins} min en marcha`); }
+  else toast('¡Disfrútalo!');
+  save(); renderBanners(); renderPremios(); renderTabBadge();
+  return w;
+}
+function expiryText(w) {
+  if (!w.expiresAt) return 'no vence';
+  const ms = w.expiresAt - Date.now();
+  if (w.key === 'T1') return 'vence hoy a medianoche';
+  const d = Math.ceil(ms / 86400000);
+  return d <= 1 ? 'vence en menos de un día' : `vence en ${d} días`;
+}
+
 let curPrize = null;
 function prizeBoxHTML() {
-  const { key, prize, rerolled, bonus, started } = curPrize;
-  const canReroll = !rerolled && !started && bankItems(key).length > 1;
+  const { key, prize, rerolled, bonus, walletId } = curPrize;
+  const w = (S.wallet || []).find(x => x.id === walletId);
+  const used = w && w.status === 'used';
+  const canReroll = !rerolled && !used && bankItems(key).length > 1;
   const mins = timerMinutes(prize);
   return `<div class="prize-text">${esc(prizeLabel(prize))}</div>
     <div class="btns" style="margin-top:0">
-      ${mins > 0 && !started ? `<button class="btn ${bonus ? '' : 'gold'}" data-act="start-prize">Empezar cronómetro de ${mins} min</button>` : ''}
+      ${w && !used ? `<button class="btn ${bonus ? '' : 'gold'}" data-act="use-now">${mins > 0 ? `Usar ahora · cronómetro de ${mins} min` : 'Usar ahora'}</button>` : ''}
+      ${used ? '<p class="note" style="margin:0">Usado ✓</p>' : ''}
       ${canReroll ? '<button class="btn ghost" data-act="reroll-prize">Cambiar premio (solo una vez)</button>' : ''}
+      ${w && !used ? `<p class="note" style="margin:0">Si no lo usas ahora, queda guardado en Premios (${expiryText(w)}).</p>` : ''}
     </div>`;
 }
 function resolveMain(landed, level, color, nClips) {
@@ -469,7 +517,9 @@ function resolveMain(landed, level, color, nClips) {
     big = paid === 3;
   }
   const prize = drawPrize(tierKey);
-  curPrize = { key: tierKey, prize, rerolled: false, bonus };
+  const w = prize.id ? addToWallet(tierKey, prizeLabel(prize), timerMinutes(prize)) : null;
+  curPrize = { key: tierKey, prize, rerolled: false, bonus, walletId: w && w.id };
+  renderPremios(); renderTabBadge();
   S.history.unshift({ at: Date.now(), landed, level, paid: tierKey, text: prizeLabel(prize) });
   S.history = S.history.slice(0, 30);
   save();
@@ -784,8 +834,36 @@ function renderAjustes() {
     </div>`;
 }
 
+function renderPremios() {
+  const el = $('#tab-premios'); if (!el) return;
+  const ws = S.wallet || [];
+  const pend = ws.filter(w => w.status === 'pending').sort((a, b) => (a.expiresAt || Infinity) - (b.expiresAt || Infinity));
+  const done = ws.filter(w => w.status !== 'pending').slice(0, 40);
+  const d = t => new Date(t).toLocaleString('es-EC', { dateStyle: 'short', timeStyle: 'short' });
+  el.innerHTML = `
+    <h2>Premios</h2>
+    <p class="sub">Lo que ganaste y aún no usas. Tier 1 vence a medianoche; Tier 2 y 3 a los 7 días; jackpots e hitos no vencen.</p>
+    ${pend.length ? pend.map(w => `<div class="card wallet">
+      <div class="row"><span class="tag t-${w.key}">${esc(walletTag(w.key))}</span><span class="note grow" style="margin:0;text-align:right">${esc(expiryText(w))}</span></div>
+      <div class="habit-name" style="margin:8px 0 2px">${esc(w.text)}</div>
+      <div class="habit-meta">Ganado ${d(w.wonAt)}</div>
+      <button class="btn gold" style="width:100%;margin-top:10px" data-act="use-prize" data-id="${w.id}">${w.mins > 0 ? `Usar · cronómetro de ${w.mins} min` : 'Usar'}</button>
+    </div>`).join('') : '<div class="empty">No tienes premios pendientes. ¡A girar!</div>'}
+    <h3>Historial</h3>
+    <div class="hist">${done.length ? done.map(w => `<div><span class="st st-${w.status}">${w.status === 'used' ? 'usado' : 'vencido'}</span> ${esc(w.text)} · <span>${esc(walletTag(w.key))}</span> · ${d(w.usedAt || w.expiresAt || w.wonAt)}</div>`).join('') : '<div>Todavía no hay premios usados ni vencidos.</div>'}</div>`;
+}
+function renderTabBadge() {
+  const b = document.querySelector('.tabbar [data-tab="premios"]'); if (!b) return;
+  const n = (S.wallet || []).filter(w => w.status === 'pending').length;
+  let badge = b.querySelector('.tbadge');
+  if (!n) { if (badge) badge.remove(); return; }
+  if (!badge) { badge = document.createElement('span'); badge.className = 'tbadge'; b.appendChild(badge); }
+  badge.textContent = n;
+}
+
 function renderAll() {
-  renderInventory(); renderBanners(); renderHabitos(); renderRuleta(); renderFrascos(); renderAjustes();
+  if (expireWallet()) saveLocal();
+  renderInventory(); renderBanners(); renderHabitos(); renderRuleta(); renderFrascos(); renderPremios(); renderTabBadge(); renderAjustes();
 }
 
 // ---------- Modal y toast ----------
@@ -870,21 +948,21 @@ document.addEventListener('click', e => {
     case 'spin': spinMain(); break;
     case 'open-bonus': openBonus(); break;
     case 'spin-bonus': spinBonus(); break;
-    case 'start-prize': {
-      if (!curPrize) break;
-      const p = curPrize.prize;
-      const mins = timerMinutes(p);
-      S.prizeTimer = { label: prizeLabel(p), endsAt: Date.now() + mins * 60000 };
-      curPrize.started = true;
-      save(); renderBanners(); toast(`Cronómetro de ${mins} min en marcha`);
+    case 'use-now': {
+      if (!curPrize || !curPrize.walletId) break;
+      useWallet(curPrize.walletId);
       if (!$('#modalCard [data-act="open-bonus"]')) closeModal();
       else $('#prizeBox').innerHTML = prizeBoxHTML();
       break;
     }
+    case 'use-prize': useWallet(id); break;
+    case 'use-ms': { useWallet(id); closeModal(); break; }
     case 'reroll-prize': {
       if (!curPrize || curPrize.rerolled) break;
       curPrize.prize = drawPrize(curPrize.key, curPrize.prize.id);
       curPrize.rerolled = true;
+      { const w = (S.wallet || []).find(x => x.id === curPrize.walletId);
+        if (w) { w.text = prizeLabel(curPrize.prize); w.mins = timerMinutes(curPrize.prize); } renderPremios(); }
       if (S.history[0]) { S.history[0].text = prizeLabel(curPrize.prize); save(); }
       $('#prizeBox').innerHTML = prizeBoxHTML(); tick(900, 0.08); renderRuleta();
       break;
@@ -901,9 +979,13 @@ document.addEventListener('click', e => {
     case 'stop-prize': S.prizeTimer = null; save(); renderBanners(); break;
     case 'redeem': {
       const j = jarById(b.dataset.jar), m = j.milestones[Number(b.dataset.m)];
-      m.redeemed = true; save(); fanfare(true);
+      m.redeemed = true;
+      const w = addToWallet('MS', `${j.name || 'Frasco'} · ${m.name}: ${msPrize(m)}`, 0);
+      save(); fanfare(true); renderPremios(); renderTabBadge();
       openModal(`<h2>${esc(j.name)} · ${esc(m.name)}</h2><div class="big">¡Hito alcanzado!</div>
-        <div class="prize-text">${esc(msPrize(m))}</div><div class="btns"><button class="btn gold" data-act="close">¡A disfrutarlo!</button></div>`);
+        <div class="prize-text">${esc(msPrize(m))}</div>
+        <div class="btns"><button class="btn gold" data-act="use-ms" data-id="${w.id}">Usar ahora</button>
+        <button class="btn ghost" data-act="close">Guardar en Premios</button></div>`);
       renderFrascos(); paintJars();
       break;
     }
@@ -992,7 +1074,12 @@ document.addEventListener('change', e => {
 });
 
 // Pulso de cada segundo: cronómetros
+let lastMinute = 0;
 setInterval(() => {
+  if (Date.now() - lastMinute > 30000) {
+    lastMinute = Date.now();
+    if (expireWallet()) { save(); renderPremios(); renderTabBadge(); }
+  }
   if (S.discount && S.discount.expiresAt <= Date.now()) {
     S.discount = null; save(); renderHabitos();
     toast('Se acabó el tiempo del descuento'); vibrate([200, 100, 200]); notify('Se acabó el tiempo del descuento.');

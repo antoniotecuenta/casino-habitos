@@ -137,3 +137,12 @@ label.lbl{font-size:12px;color:var(--muted);display:block;margin:6px 0 3px}
 .bank-row .btn{padding:8px 0}
 
 .linkbtn{display:block;margin:-4px auto 8px;background:none;border:0;color:var(--muted);font-size:13px;text-decoration:underline;padding:6px}
+
+.tabbar button{position:relative}
+.tbadge{position:absolute;top:4px;left:50%;margin-left:8px;background:var(--gold);color:#2a1e00;font-weight:700;font-size:11px;border-radius:10px;padding:0 6px;line-height:17px;min-width:17px;text-align:center}
+.tag{font-size:12px;font-weight:700;padding:3px 9px;border-radius:20px;background:#244a3b;color:var(--ivory);white-space:nowrap}
+.tag.t-T2{background:#6a1d2a}.tag.t-T3{background:#0f5a42}
+.tag.t-J1,.tag.t-J2,.tag.t-J3{background:var(--gold);color:#241800}
+.tag.t-MS{background:#3d6fe0;color:#fff}
+.st{font-size:11px;font-weight:700;padding:1px 7px;border-radius:10px;margin-right:4px}
+.st-used{background:#2f7a52;color:#e6fff0}.st-expired{background:#5a1a24;color:#ffd9de}
