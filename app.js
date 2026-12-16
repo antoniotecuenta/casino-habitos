@@ -71,6 +71,7 @@ function defaultState() {
     inventory: [],
     bank: emptyBank(),
     wallet: [],
+    log: [],
     // Proporciones tomadas de la ruleta "Hábitos" de wheelofnames (50 casillas)
     wheel: { T1: 16, T2: 14, T3: 11, BONUS: 8, JACKPOT: 1 },
     goldPct: 2,
@@ -109,6 +110,7 @@ function migrate() {
 }
 // Una sola vez: los premios ganados antes de que existiera la pestaña Premios se recuperan
 // del historial de giros, como pendientes y con su caducidad normal.
+function migrateLog() { if (!Array.isArray(S.log)) S.log = []; }
 function migrateWallet() {
   if (!Array.isArray(S.wallet)) S.wallet = [];
   if (S.walletImported) return;
@@ -135,7 +137,7 @@ function migrateBank() {
   });
   delete S.prizes;
 }
-migrate(); migrateBank(); migrateWallet();
+migrate(); migrateBank(); migrateWallet(); migrateLog();
 // save(): guarda y marca cambio (se sincroniza). saveLocal(): solo guarda en este navegador.
 function saveLocal() {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch (e) { /* sin almacenamiento */ }
@@ -199,7 +201,7 @@ const Sync = {
       if (r.error) throw r.error;
       const remote = r.data && r.data.data, rTime = (r.data && Number(r.data.actualizado)) || 0, lTime = S.updatedAt || 0;
       if (remote && rTime > lTime) {
-        S = remote; migrate(); migrateBank(); migrateWallet(); saveLocal(); stake = { color: null, n: 0 }; renderAll();
+        S = remote; migrate(); migrateBank(); migrateWallet(); migrateLog(); saveLocal(); stake = { color: null, n: 0 }; renderAll();
       } else if (!remote || lTime > rTime) {
         const { error } = await this.sb.from('casino').upsert({ user_id: this.uid, data: S, actualizado: lTime || Date.now(), updated_at: new Date().toISOString() });
         if (error) throw error;
@@ -282,16 +284,22 @@ function threshold(h) {
 function logHabit(habitId, amount) {
   const h = S.habits.find(x => x.id === habitId);
   if (!h || !(amount > 0)) return;
+  const entry = { id: uid(), habitId, amount, at: Date.now(), progBefore: h.progress, clipIds: [], discount: null };
   h.progress += amount;
   const earned = [];
   let usedDiscount = false;
   while (h.progress >= threshold(h)) {
     h.progress -= threshold(h);
-    if (activeDiscount()) { S.discount = null; usedDiscount = true; }
+    if (activeDiscount()) { entry.discount = { ...S.discount }; S.discount = null; usedDiscount = true; }
     const color = drawClipColor();
-    S.inventory.push({ id: uid(), color, jarId: h.jarId });
+    const clip = { id: uid(), color, jarId: h.jarId };
+    S.inventory.push(clip);
+    entry.clipIds.push(clip.id);
     earned.push(color);
   }
+  if (!Array.isArray(S.log)) S.log = [];
+  S.log.unshift(entry);
+  trimLog();
   S.lastJarId = h.jarId;
   save(); renderAll();
   if (earned.length) showClips(earned, usedDiscount);
@@ -625,6 +633,57 @@ function renderBanners() {
   $('#banners').innerHTML = html;
 }
 
+// ---------- Registro de registros ----------
+const dayKey = t => { const d = new Date(t); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
+const hhmm = t => { const d = new Date(t); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+function trimLog() {
+  const cut = Date.now() - 90 * 86400000;
+  S.log = (S.log || []).filter(e => e.at >= cut && S.habits.some(h => h.id === e.habitId)).slice(0, 3000);
+}
+const habitLog = id => (S.log || []).filter(e => e.habitId === id);
+const openLogs = new Set();
+function todaySummary(h) {
+  const today = dayKey(Date.now());
+  const es = habitLog(h.id).filter(e => dayKey(e.at) === today);
+  if (!es.length) return '<span class="today none">Hoy: sin registros</span>';
+  const tot = es.reduce((a, e) => a + e.amount, 0);
+  return `<span class="today yes">Hoy: ${es.length} ${es.length === 1 ? 'registro' : 'registros'} · ${tot} ${esc(h.unit)} · último a las ${hhmm(es[0].at)}</span>`;
+}
+function weekDots(h) {
+  const days = new Set(habitLog(h.id).map(e => dayKey(e.at)));
+  const L = ['D', 'L', 'M', 'M', 'J', 'V', 'S'];
+  let out = '';
+  for (let i = 6; i >= 0; i--) {
+    const t = Date.now() - i * 86400000, d = new Date(t);
+    out += `<span class="d7 ${days.has(dayKey(t)) ? 'on' : ''} ${i === 0 ? 'hoy' : ''}" title="${d.toLocaleDateString('es-EC')}"><i></i>${i === 0 ? 'Hoy' : L[d.getDay()]}</span>`;
+  }
+  return `<div class="dots7">${out}</div>`;
+}
+function logList(h) {
+  const es = habitLog(h.id).slice(0, 30);
+  if (!es.length) return '<p class="note">Todavía no hay registros de este hábito.</p>';
+  return `<div class="loglist">${es.map((e, i) => `<div class="logrow">
+    <span><b>${new Date(e.at).toLocaleDateString('es-EC', { weekday: 'short', day: 'numeric', month: 'short' })}</b> · ${hhmm(e.at)}</span>
+    <span>+${e.amount} ${esc(h.unit)}${e.clipIds.length ? ` · ${e.clipIds.length} ${e.clipIds.length === 1 ? 'clip' : 'clips'}` : ''}</span>
+    ${i === 0 ? `<button class="btn small danger" data-act="undo-log" data-id="${e.id}">Deshacer</button>` : '<span></span>'}
+  </div>`).join('')}</div>
+  <p class="note">Solo se puede deshacer el registro más reciente. Para borrar uno anterior, deshaz primero los que vinieron después.</p>`;
+}
+function undoLog(id) {
+  const e = (S.log || []).find(x => x.id === id); if (!e) return;
+  const h = S.habits.find(x => x.id === e.habitId); if (!h) return;
+  if (habitLog(h.id)[0].id !== e.id) { toast('Solo se puede deshacer el registro más reciente'); return; }
+  let removed = 0;
+  e.clipIds.forEach(cid => { const i = S.inventory.findIndex(c => c.id === cid); if (i >= 0) { S.inventory.splice(i, 1); removed++; } });
+  const kept = e.clipIds.length - removed;
+  h.progress = e.progBefore;
+  if (e.discount && e.discount.expiresAt > Date.now() && !activeDiscount()) S.discount = e.discount;
+  S.log = S.log.filter(x => x.id !== e.id);
+  stake = { color: null, n: 0 };
+  save(); renderAll();
+  toast(kept ? `Registro deshecho. ${kept} ${kept === 1 ? 'clip ya estaba apostado' : 'clips ya estaban apostados'} y no se pudo quitar.` : 'Registro deshecho');
+}
+
 function renderHabitos() {
   const d = activeDiscount();
   const el = $('#tab-habitos');
@@ -638,11 +697,14 @@ function renderHabitos() {
         <div class="habit-meta">${th} ${esc(h.unit)} = 1 clip · frasco ${esc((jarById(h.jarId) || {}).name || 'sin frasco')}</div></div></div>
         <div class="bar"><i style="width:${pct}%"></i></div>
         <div class="habit-meta">${h.progress} / ${th} ${esc(h.unit)}</div>
+        <button class="logsum" data-act="toggle-log" data-id="${h.id}">${todaySummary(h)}<span class="chev">${openLogs.has(h.id) ? '▲' : '▼'}</span></button>
+        ${weekDots(h)}
         <div class="row" style="margin-top:10px">
           <input class="input grow" type="number" inputmode="numeric" min="1" placeholder="Cantidad (${esc(h.unit)})" id="amt-${h.id}">
           <button class="btn" data-act="log" data-id="${h.id}">Sumar</button>
         </div>
         <button class="btn gold" style="width:100%;margin-top:8px" data-act="complete" data-id="${h.id}">Completé ${th - h.progress} ${esc(h.unit)} → sacar clip</button>
+        ${openLogs.has(h.id) ? logList(h) : ''}
       </div>`;
     }).join('') : '<div class="empty">Todavía no tienes hábitos.<br><br><button class="btn gold" data-act="first-habit">Crear mi primer hábito</button></div>'}`;
 }
@@ -961,6 +1023,13 @@ document.addEventListener('click', e => {
       break;
     }
     case 'chip': toggleChip(b.dataset.color); break;
+    case 'toggle-log': { if (openLogs.has(id)) openLogs.delete(id); else openLogs.add(id); renderHabitos(); break; }
+    case 'undo-log': {
+      const e = (S.log || []).find(x => x.id === id), h = e && S.habits.find(x => x.id === e.habitId);
+      if (!e || !h) break;
+      askConfirm(`¿Deshacer el registro de ${e.amount} ${h.unit} (${hhmm(e.at)})?${e.clipIds.length ? ` También se quitan ${e.clipIds.length === 1 ? 'el clip' : `los ${e.clipIds.length} clips`} que te dio.` : ''}`, 'Deshacer registro', () => undoLog(id));
+      break;
+    }
     case 'fix-clips': openModal(fixClipsHTML()); break;
     case 'fix-inv': {
       let idx = -1; for (let i = S.inventory.length - 1; i >= 0; i--) if (S.inventory[i].color === b.dataset.color) { idx = i; break; }
