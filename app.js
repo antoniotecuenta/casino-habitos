@@ -490,7 +490,8 @@ function expireWallet() {
   (S.wallet || []).forEach(w => { if (w.status === 'pending' && w.expiresAt && w.expiresAt <= Date.now()) { w.status = 'expired'; changed = true; } });
   // guarda todos los pendientes y solo los últimos 60 del historial
   if (S.wallet) {
-    const pend = S.wallet.filter(w => w.status === 'pending'), rest = S.wallet.filter(w => w.status !== 'pending');
+    const pend = S.wallet.filter(w => w.status === 'pending'), rest = S.wallet.filter(w => w.status !== 'pending')
+      .sort((x, y) => (y.usedAt || y.expiresAt || y.wonAt) - (x.usedAt || x.expiresAt || x.wonAt));
     if (rest.length > 60) { S.wallet = [...pend, ...rest.slice(0, 60)]; changed = true; }
   }
   return changed;
@@ -917,7 +918,8 @@ function renderPremios() {
   const el = $('#tab-premios'); if (!el) return;
   const ws = S.wallet || [];
   const pend = ws.filter(w => w.status === 'pending').sort((a, b) => (a.expiresAt || Infinity) - (b.expiresAt || Infinity));
-  const done = ws.filter(w => w.status !== 'pending').slice(0, 40);
+  const when = w => w.usedAt || w.expiresAt || w.wonAt;
+  const done = ws.filter(w => w.status !== 'pending').sort((x, y) => when(y) - when(x)).slice(0, 40);
   const d = t => new Date(t).toLocaleString('es-EC', { dateStyle: 'short', timeStyle: 'short' });
   el.innerHTML = `
     <h2>Premios</h2>
@@ -929,7 +931,7 @@ function renderPremios() {
       <button class="btn gold" style="width:100%;margin-top:10px" data-act="use-prize" data-id="${w.id}">Usar</button>
     </div>`).join('') : '<div class="empty">No tienes premios pendientes. ¡A girar!</div>'}
     <h3>Historial</h3>
-    <div class="hist">${done.length ? done.map(w => `<div><span class="st st-${w.status}">${w.status === 'used' ? 'usado' : 'vencido'}</span> ${esc(w.text)} · <span>${esc(walletTag(w.key))}</span> · ${d(w.usedAt || w.expiresAt || w.wonAt)}</div>`).join('') : '<div>Todavía no hay premios usados ni vencidos.</div>'}</div>`;
+    <div class="hist">${done.length ? done.map(w => `<div><span class="st st-${w.status}">${w.status === 'used' ? 'usado' : 'vencido'}</span> ${esc(w.text)} · <span>${esc(walletTag(w.key))}</span> · ${d(when(w))}</div>`).join('') : '<div>Todavía no hay premios usados ni vencidos.</div>'}</div>`;
 }
 function renderTabBadge() {
   const b = document.querySelector('.tabbar [data-tab="premios"]'); if (!b) return;
